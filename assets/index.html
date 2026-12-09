@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>spacehound</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--panel2:#1e222b;--line:#2a2f3a;--fg:#e4e7ec;--dim:#8b93a3;--acc:#5aa9ff;--bad:#ff5d5d;--warn:#ffb547;--ok:#4ccf8a;--bar:#2f6fb8}
+@media (prefers-color-scheme: light){:root{--bg:#f5f6f8;--panel:#fff;--panel2:#eef0f4;--line:#d8dce3;--fg:#1a1d23;--dim:#626b7a;--acc:#1c6ed6;--bad:#d62c2c;--warn:#b86e00;--ok:#18884b;--bar:#6aa5ec}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.2px}
+.disk{flex:1;min-width:260px}
+.disk .meter{height:10px;border-radius:5px;background:var(--panel2);overflow:hidden;border:1px solid var(--line)}
+.disk .meter div{height:100%;background:var(--acc)}
+.disk .lbl{display:flex;justify-content:space-between;font-size:12px;color:var(--dim);margin-top:3px}
+.free{font-weight:700;color:var(--fg)}
+.free.bad{color:var(--bad)}
+.scan{font-size:12px;color:var(--dim);max-width:520px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+button,select,input{font:inherit;color:var(--fg);background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:5px 10px}
+button{cursor:pointer}button:hover{border-color:var(--acc)}
+button.danger{background:var(--bad);border-color:var(--bad);color:#fff}
+nav{display:flex;gap:2px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line);overflow-x:auto}
+nav a{padding:9px 14px;color:var(--dim);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap;cursor:pointer}
+nav a.on{color:var(--fg);border-color:var(--acc)}
+main{padding:14px 16px 80px}
+.crumbs{display:flex;flex-wrap:wrap;gap:2px;align-items:center;margin-bottom:8px;font-size:15px}
+.crumbs a{color:var(--acc);cursor:pointer;padding:1px 4px;border-radius:4px}.crumbs a:hover{background:var(--panel2)}
+.crumbs span{color:var(--dim)}
+.sum{color:var(--dim);margin-bottom:10px;display:flex;gap:16px;flex-wrap:wrap;align-items:center}
+.sum b{color:var(--fg)}
+.tm{position:relative;height:300px;background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-bottom:12px}
+.tm .c{position:absolute;border:1px solid var(--bg);overflow:hidden;font-size:11px;color:#fff;padding:2px 4px;cursor:pointer;text-shadow:0 1px 2px #0008;line-height:1.25}
+.tm .c:hover{filter:brightness(1.25)}
+.tm .c small{opacity:.85;display:block}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+th{font-size:12px;color:var(--dim);font-weight:600;background:var(--panel2);position:sticky;top:0}
+tr:hover td{background:var(--panel2)}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.name{word-break:break-all}
+td.name a{color:var(--fg);cursor:pointer;text-decoration:none}
+td.name a.d{color:var(--acc);font-weight:550}
+td.name .p{display:block;font-size:11px;color:var(--dim)}
+.pct{width:120px}
+.pbar{height:8px;background:var(--panel2);border-radius:4px;overflow:hidden}
+.pbar div{height:100%;background:var(--bar)}
+.acts{white-space:nowrap}
+.acts a,.acts button{display:inline-block;padding:2px 7px;margin-left:2px;font-size:13px;border:1px solid var(--line);border-radius:5px;background:var(--panel2);color:var(--fg);text-decoration:none;cursor:pointer}
+.acts a:hover,.acts button:hover{border-color:var(--acc)}
+.acts .del:hover{border-color:var(--bad);color:var(--bad)}
+.warn{color:var(--warn);font-size:12px}
+.muted{color:var(--dim)}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.toolbar input[type=search]{flex:1;min-width:240px;font-size:15px;padding:7px 10px}
+code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
+#selbar{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:2px solid var(--bad);padding:10px 16px;display:none;gap:12px;align-items:center;z-index:6}
+#toast{position:fixed;right:16px;bottom:70px;max-width:520px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;box-shadow:0 6px 24px #0006;display:none;z-index:7;white-space:pre-wrap;font-size:13px}
+.empty{padding:30px;text-align:center;color:var(--dim)}
+@media (max-width:700px){.pct,.col-files,.col-mt{display:none}}
+.lang{display:flex;align-items:center;gap:2px;font-size:12px;color:var(--dim)}
+.lang button{padding:2px 6px;font-size:12px;background:none;border-color:transparent;color:var(--dim)}
+.lang button[aria-pressed=true]{color:var(--fg);background:var(--panel2);border-color:var(--line)}
+</style></head><body>
+<header>
+  <h1>💾 spacehound</h1>
+  <div class="disk"><div class="meter"><div id="dm"></div></div>
+    <div class="lbl"><span id="dused"></span><span><span data-i18n="free">Free:</span> <span class="free" id="dfree"></span></span></div></div>
+  <div class="scan" id="scan"></div>
+  <button id="rescan" data-i18n="rescan" data-i18n-title="rescan_title" title="Rescan the whole filesystem">⟳ Rescan</button>
+  <div class="lang" id="lang" role="group" data-i18n-aria-label="lang_label" aria-label="Language"><button type="button" data-lang="en" lang="en" title="English">EN</button><span aria-hidden="true">|</span><button type="button" data-lang="it" lang="it" title="Italiano">IT</button></div>
+</header>
+<nav id="tabs">
+  <a data-tab="explore" class="on" data-i18n="tab_explore">📁 Explore</a>
+  <a data-tab="search" data-i18n="tab_search">🔎 Search</a>
+  <a data-tab="top" data-i18n="tab_top">📦 Largest files</a>
+  <a data-tab="ext" data-i18n="tab_ext">🧩 Extensions</a>
+  <a data-tab="suggest" data-i18n="tab_suggest">🧹 Suggestions</a>
+</nav>
+<main id="main"></main>
+<div id="selbar"><b id="selinfo"></b><button id="selclear" data-i18n="sel_clear">Clear selection</button><button class="danger" id="seldel" data-i18n="sel_delete">🗑 Delete selected</button></div>
+<div id="toast"></div>
+<script type="application/json" id="i18n">{
+"en": {
+  "lang_label": "Language",
+  "free": "Free:",
+  "rescan": "⟳ Rescan",
+  "rescan_title": "Rescan the whole filesystem",
+  "tab_explore": "📁 Explore",
+  "tab_search": "🔎 Search",
+  "tab_top": "📦 Largest files",
+  "tab_ext": "🧩 Extensions",
+  "tab_suggest": "🧹 Suggestions",
+  "sel_clear": "Clear selection",
+  "sel_delete": "🗑 Delete selected",
+  "sel_info": "{n} selected · {size}",
+  "status_error": "error: {msg}",
+  "disk_used": "Used {used} of {total} ({pct}%)",
+  "scan_running": "⏳ Scanning: {files} files · {bytes} · {elapsed}s · {current}",
+  "index_info": "Index: {files} files, {dirs} folders · {date} ({duration}s)",
+  "index_unreadable": " · ⚠ {n} unreadable",
+  "index_sudo": " (run with sudo to see them)",
+  "no_index": "No index",
+  "last_error": " · last error: {msg}",
+  "scan_done": "✅ Scan complete",
+  "token_bad": "Missing or wrong token: open the link printed in the terminal.",
+  "unreadable_title": "{n} unreadable items",
+  "other_fs": "(other filesystem)",
+  "apparent_title": "apparent size (sparse/compressed files)",
+  "apparent": "{size} apparent",
+  "open_title": "Open in the file manager",
+  "zip_title": "Download ZIP (built on the fly, no temporary files)",
+  "raw_title": "Download the original file",
+  "delete_title": "Delete permanently",
+  "zip": "⬇ zip",
+  "no_results": "No results",
+  "col_name": "Name",
+  "col_size": "On disk",
+  "col_pct": "% of parent",
+  "col_files": "Files",
+  "col_mtime": "Modified",
+  "col_actions": "Actions",
+  "col_ext": "Extension",
+  "col_nfiles": "Files",
+  "col_path": "Path",
+  "col_howto": "How to clean",
+  "tm_more": "+{n} more",
+  "scanning_now": "Scan in progress…",
+  "dir_not_indexed": "Folder not in the index: {path}",
+  "more_items": "… {n} more smaller items ({size})",
+  "up_title": "Up",
+  "total": "Total",
+  "files_word": {"one": "file", "other": "files"},
+  "unreadable_items": "⚠ {n} unreadable items",
+  "open_fm": "📂 Open in the file manager",
+  "zip_folder": "⬇ zip folder",
+  "top_here": "📦 Largest files here",
+  "search_ph": "Search by name…  e.g. backup .iso   ext:iso,ova   >1G   /home/kali/Down",
+  "kind_all": "All",
+  "kind_file": "Files only",
+  "kind_dir": "Folders only",
+  "min_ph": "min (e.g. 100M)",
+  "sort_size": "Sort by size",
+  "sort_mtime": "Sort by date",
+  "sort_name": "Sort by name",
+  "only_under": "only under",
+  "search_help_html": "Space-separated words = AND · <code>ext:iso,vmdk</code> · <code>&gt;500M</code> <code>&lt;1K</code> · a term with <code>/</code> = filter on the path",
+  "search_info": {"one": "{n} result in {ms} ms · total {size}", "other": "{n} results in {ms} ms · total {size}"},
+  "loading": "loading…",
+  "top_info": {"one": "{n} file · total {size}", "other": "{n} files · total {size}"},
+  "ext_intro": "Space by extension (from the scan). Click one to see its files.",
+  "no_ext": "(no extension)",
+  "sugg_intro": "Typical places where space piles up. Sizes come from the index; run the suggested commands yourself in a terminal.",
+  "sugg_unreadable": "⚠{n} unreadable",
+  "na": "n/a",
+  "del_confirm": "DELETE PERMANENTLY (no trash)?\n\n{list}\n\nTotal: {size}",
+  "del_more": "  … and {n} more",
+  "deleting": "Deleting…",
+  "del_done": "✅ Freed {size} · {n} deleted",
+  "del_errors": {"one": "❌ {n} error:", "other": "❌ {n} errors:"},
+  "del_scanning": "(scan in progress: the new index may still include these items)",
+  "opened": "📂 File manager: {path}",
+  "err": {
+    "not_ready": "Index not ready yet: wait for the first scan to finish",
+    "not_found": "Not found",
+    "not_a_dir": "Not a folder",
+    "not_a_file": "Not a file",
+    "invalid_path": "Invalid path",
+    "protected": "Protected path (system / home)",
+    "contains_index": "Contains the spacehound index",
+    "gone": "No longer exists",
+    "partial": "Only partly deleted ({n} errors)",
+    "host_denied": "Host not allowed",
+    "internal": "Internal error: {detail}"
+  },
+  "sugg": {
+    "cache": {"label": "User app caches", "hint": "rm -rf ~/.cache/*  (rebuilt automatically)"},
+    "trash": {"label": "Trash", "hint": "empty the trash (deleting in the file manager does NOT free space while it sits in the trash)"},
+    "apt_archives": {"label": "Downloaded .deb packages", "hint": "sudo apt clean"},
+    "journal": {"label": "systemd logs", "hint": "sudo journalctl --vacuum-size=100M"},
+    "var_log": {"label": "System logs", "hint": "sudo find /var/log -name '*.gz' -delete"},
+    "snaps": {"label": "Snaps (old revisions too)", "hint": "snap list --all | awk '/disabled/{print $1, $3}' -> sudo snap remove <name> --revision <rev>"},
+    "docker": {"label": "Docker (images, volumes, build cache)", "hint": "docker system prune -a --volumes"},
+    "podman": {"label": "Podman", "hint": "podman system prune -a"},
+    "postgresql": {"label": "PostgreSQL (Metasploit DB)", "hint": "msfdb / psql: delete old workspaces"},
+    "msf4": {"label": "Metasploit (loot, logs)", "hint": "~/.msf4/loot, ~/.msf4/logs"},
+    "wordlists": {"label": "Wordlists", "hint": "rockyou.txt & co: only decompress the ones you use"},
+    "kernel_modules": {"label": "Kernel modules (old kernels too)", "hint": "sudo apt autoremove --purge"},
+    "tmp": {"label": "Temporary files", "hint": ""},
+    "var_tmp": {"label": "Persistent temporary files", "hint": ""},
+    "downloads": {"label": "Downloads", "hint": ""},
+    "pip": {"label": "pip cache", "hint": "pip cache purge"},
+    "npm": {"label": "npm cache", "hint": "npm cache clean --force"},
+    "go_build": {"label": "Go build cache", "hint": "go clean -cache"},
+    "go_mod": {"label": "Go modules", "hint": "go clean -modcache"},
+    "cargo_registry": {"label": "Cargo registry", "hint": "cargo cache -a (or rm -rf)"},
+    "rustup": {"label": "Rust toolchains", "hint": "rustup toolchain list / uninstall"},
+    "gradle": {"label": "Gradle cache", "hint": ""},
+    "maven": {"label": "Maven repository", "hint": ""},
+    "playwright": {"label": "Playwright browsers", "hint": ""},
+    "vscode": {"label": "VS Code extensions", "hint": ""},
+    "firefox": {"label": "Firefox profile (cache included)", "hint": ""},
+    "burp": {"label": "Burp Suite (projects, jars)", "hint": ""},
+    "zap": {"label": "OWASP ZAP", "hint": ""},
+    "wine": {"label": "Wine prefix", "hint": ""},
+    "pipenv": {"label": "pipenv virtualenvs", "hint": ""},
+    "huggingface": {"label": "HuggingFace models", "hint": ""},
+    "crash": {"label": "Crash dumps", "hint": ""},
+    "apt_lists": {"label": "apt lists", "hint": "sudo apt clean (rebuilt by apt update)"}
+  }
+},
+"it": {
+  "lang_label": "Lingua",
+  "free": "Libero:",
+  "rescan": "⟳ Riscansiona",
+  "rescan_title": "Riscansiona tutto il filesystem",
+  "tab_explore": "📁 Esplora",
+  "tab_search": "🔎 Cerca",
+  "tab_top": "📦 File più grandi",
+  "tab_ext": "🧩 Estensioni",
+  "tab_suggest": "🧹 Suggerimenti",
+  "sel_clear": "Deseleziona",
+  "sel_delete": "🗑 Elimina selezionati",
+  "sel_info": "{n} selezionati · {size}",
+  "status_error": "errore: {msg}",
+  "disk_used": "Usati {used} di {total} ({pct}%)",
+  "scan_running": "⏳ Scansione: {files} file · {bytes} · {elapsed}s · {current}",
+  "index_info": "Indice: {files} file, {dirs} cartelle · {date} ({duration}s)",
+  "index_unreadable": " · ⚠ {n} non leggibili",
+  "index_sudo": " (avvia con sudo per vederli)",
+  "no_index": "Nessun indice",
+  "last_error": " · ultimo errore: {msg}",
+  "scan_done": "✅ Scansione completata",
+  "token_bad": "Token mancante o errato: apri il link stampato nel terminale.",
+  "unreadable_title": "{n} elementi non leggibili",
+  "other_fs": "(altro filesystem)",
+  "apparent_title": "dimensione apparente (file sparse/compressi)",
+  "apparent": "{size} app.",
+  "open_title": "Apri nel file manager",
+  "zip_title": "Scarica ZIP (generato al volo, nessun file temporaneo)",
+  "raw_title": "Scarica file originale",
+  "delete_title": "Elimina definitivamente",
+  "zip": "⬇ zip",
+  "no_results": "Nessun risultato",
+  "col_name": "Nome",
+  "col_size": "Su disco",
+  "col_pct": "% padre",
+  "col_files": "File",
+  "col_mtime": "Modificato",
+  "col_actions": "Azioni",
+  "col_ext": "Estensione",
+  "col_nfiles": "N. file",
+  "col_path": "Percorso",
+  "col_howto": "Come pulire",
+  "tm_more": "+{n} altri",
+  "scanning_now": "Scansione in corso…",
+  "dir_not_indexed": "cartella non nell'indice: {path}",
+  "more_items": "… altri {n} elementi più piccoli ({size})",
+  "up_title": "Su",
+  "total": "Totale",
+  "files_word": {"one": "file", "other": "file"},
+  "unreadable_items": "⚠ {n} elementi non leggibili",
+  "open_fm": "📂 Apri nel file manager",
+  "zip_folder": "⬇ zip cartella",
+  "top_here": "📦 File più grandi qui",
+  "search_ph": "Cerca per nome…  es: backup .iso   ext:iso,ova   >1G   /home/kali/Down",
+  "kind_all": "Tutto",
+  "kind_file": "Solo file",
+  "kind_dir": "Solo cartelle",
+  "min_ph": "min (es 100M)",
+  "sort_size": "Ordina per dimensione",
+  "sort_mtime": "Ordina per data",
+  "sort_name": "Ordina per nome",
+  "only_under": "solo sotto",
+  "search_help_html": "Parole separate da spazio = AND · <code>ext:iso,vmdk</code> · <code>&gt;500M</code> <code>&lt;1K</code> · termine con <code>/</code> = filtra sul percorso",
+  "search_info": {"one": "{n} risultato in {ms} ms · totale {size}", "other": "{n} risultati in {ms} ms · totale {size}"},
+  "loading": "caricamento…",
+  "top_info": {"one": "{n} file · totale {size}", "other": "{n} file · totale {size}"},
+  "ext_intro": "Spazio per estensione (valori della scansione). Clic per vedere i file.",
+  "no_ext": "(senza estensione)",
+  "sugg_intro": "Posti tipici dove si accumula spazio. Dimensioni dall'indice; i comandi suggeriti vanno lanciati a mano nel terminale.",
+  "sugg_unreadable": "⚠{n} non leggibili",
+  "na": "n/d",
+  "del_confirm": "ELIMINARE DEFINITIVAMENTE (niente cestino)?\n\n{list}\n\nTotale: {size}",
+  "del_more": "  … e altri {n}",
+  "deleting": "Eliminazione in corso…",
+  "del_done": "✅ Liberati {size} · {n} eliminati",
+  "del_errors": {"one": "❌ {n} errore:", "other": "❌ {n} errori:"},
+  "del_scanning": "(scansione in corso: l'indice nuovo potrebbe includere ancora questi elementi)",
+  "opened": "📂 File manager: {path}",
+  "err": {
+    "not_ready": "indice non ancora pronto: attendi la fine della prima scansione",
+    "not_found": "non trovato",
+    "not_a_dir": "non e' una cartella",
+    "not_a_file": "non e' un file",
+    "invalid_path": "percorso non valido",
+    "protected": "percorso protetto (di sistema / home)",
+    "contains_index": "contiene l'indice di spacehound",
+    "gone": "non esiste piu'",
+    "partial": "cancellato solo in parte ({n} errori)",
+    "host_denied": "host non ammesso",
+    "internal": "{detail}"
+  },
+  "sugg": {
+    "cache": {"label": "Cache applicazioni utente", "hint": "rm -rf ~/.cache/*  (si ricrea da sola)"},
+    "trash": {"label": "Cestino", "hint": "svuota cestino (cancellare nel file manager NON libera spazio finche' c'e' il cestino)"},
+    "apt_archives": {"label": "Pacchetti .deb scaricati", "hint": "sudo apt clean"},
+    "journal": {"label": "Log systemd", "hint": "sudo journalctl --vacuum-size=100M"},
+    "var_log": {"label": "Log di sistema", "hint": "sudo find /var/log -name '*.gz' -delete"},
+    "snaps": {"label": "Snap (anche revisioni vecchie)", "hint": "snap list --all | awk '/disabled/{print $1, $3}' -> sudo snap remove <nome> --revision <rev>"},
+    "docker": {"label": "Docker (immagini, volumi, build cache)", "hint": "docker system prune -a --volumes"},
+    "podman": {"label": "Podman", "hint": "podman system prune -a"},
+    "postgresql": {"label": "PostgreSQL (DB Metasploit)", "hint": "msfdb / psql: elimina workspace vecchi"},
+    "msf4": {"label": "Metasploit (loot, log)", "hint": "~/.msf4/loot, ~/.msf4/logs"},
+    "wordlists": {"label": "Wordlists", "hint": "rockyou.txt & co: decomprimi solo quelle che usi"},
+    "kernel_modules": {"label": "Moduli kernel (anche kernel vecchi)", "hint": "sudo apt autoremove --purge"},
+    "tmp": {"label": "Temporanei", "hint": ""},
+    "var_tmp": {"label": "Temporanei persistenti", "hint": ""},
+    "downloads": {"label": "Download", "hint": ""},
+    "pip": {"label": "Cache pip", "hint": "pip cache purge"},
+    "npm": {"label": "Cache npm", "hint": "npm cache clean --force"},
+    "go_build": {"label": "Cache build Go", "hint": "go clean -cache"},
+    "go_mod": {"label": "Moduli Go", "hint": "go clean -modcache"},
+    "cargo_registry": {"label": "Registry Cargo", "hint": "cargo cache -a (o rm -rf)"},
+    "rustup": {"label": "Toolchain Rust", "hint": "rustup toolchain list / uninstall"},
+    "gradle": {"label": "Cache Gradle", "hint": ""},
+    "maven": {"label": "Repository Maven", "hint": ""},
+    "playwright": {"label": "Browser Playwright", "hint": ""},
+    "vscode": {"label": "Estensioni VS Code", "hint": ""},
+    "firefox": {"label": "Profilo Firefox (cache inclusa)", "hint": ""},
+    "burp": {"label": "Burp Suite (progetti, jar)", "hint": ""},
+    "zap": {"label": "OWASP ZAP", "hint": ""},
+    "wine": {"label": "Wine prefix", "hint": ""},
+    "pipenv": {"label": "Virtualenv pipenv", "hint": ""},
+    "huggingface": {"label": "Modelli HuggingFace", "hint": ""},
+    "crash": {"label": "Crash dump", "hint": ""},
+    "apt_lists": {"label": "Liste apt", "hint": "sudo apt clean (si rigenerano con apt update)"}
+  }
+}
+}</script>
+<script>
+const URLQ = new URLSearchParams(location.search);
+const T = URLQ.get('t') || sessionStorage.getItem('dwt') || '';
+try{ sessionStorage.setItem('dwt', T); }catch(e){}
+// keep the token out of the address bar and the browser history
+if(URLQ.has('t')){
+  URLQ.delete('t');
+  const rest = URLQ.toString();
+  try{ history.replaceState(history.state, '', location.pathname + (rest ? '?' + rest : '') + location.hash); }catch(e){}
+}
+const $ = s => document.querySelector(s);
+const enc = encodeURIComponent;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------- i18n
+const I18N = JSON.parse($('#i18n').textContent);
+const LANG_KEY = 'spacehound.lang';
+let LANG = (()=>{
+  let l = null;
+  try{ l = localStorage.getItem(LANG_KEY); }catch(e){}
+  if(l==='en' || l==='it') return l;
+  return String(navigator.language||'').toLowerCase().startsWith('it') ? 'it' : 'en';
+})();
+const lookup = (lang, key) => key.split('.').reduce((o,k)=>o==null?o:o[k], I18N[lang]);
+// t('key', {var:..}): `count` (a number) picks the plural form of {one, other} entries.
+function t(key, vars={}){
+  let v = lookup(LANG, key);
+  if(v==null) v = lookup('en', key);
+  if(v && typeof v==='object') v = v[new Intl.PluralRules(LANG).select(vars.count)] ?? v.other;
+  if(typeof v!=='string') return key;
+  return v.replace(/\{(\w+)\}/g, (m,k)=> k in vars ? vars[k] : m);
+}
+// Server error text: translated by code when known, the server's text otherwise.
+function errText(code, msg){
+  msg = String(msg);
+  const known = code && Object.prototype.hasOwnProperty.call(I18N[LANG].err, code);
+  if(!known) return msg;
+  const n = (msg.match(/\d+/)||[])[0];
+  if(code==='partial' && n==null) return msg;
+  return t('err.'+code, {detail: msg, n});
+}
+const NF = new Map();
+const numFmt = (min, max) => { const k = `${LANG}|${min}|${max}`; if(!NF.has(k)) NF.set(k, new Intl.NumberFormat(LANG, {minimumFractionDigits:min, maximumFractionDigits:max})); return NF.get(k); };
+let DTF = null;
+const dtFmt = () => (DTF && DTF.lang===LANG) ? DTF.f : (DTF = {lang:LANG, f:new Intl.DateTimeFormat(LANG,{year:'2-digit',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}).f;
+
+function fmt(b){ if(b==null) return '—'; const u=['B','KB','MB','GB','TB']; let i=0; let v=b; while(v>=1024&&i<u.length-1){v/=1024;i++} if(!i) return numFmt(0,0).format(v)+' '+u[i]; const d=v<10?2:v<100?1:0; return numFmt(d,d).format(v)+' '+u[i]; }
+const nf = n => n==null?'—':numFmt(0,3).format(Number(n));
+const pf = x => numFmt(1,1).format(x);
+const dt = t => t? dtFmt().format(new Date(t*1000)):'';
+async function api(path, opts={}){
+  const r = await fetch(path, {...opts, headers:{'X-Token':T,'Content-Type':'application/json'}});
+  let j; try{ j = await r.json(); }catch(e){ j = {error: r.status===403 ? t('token_bad') : r.status+' '+r.statusText}; }
+  if(!r.ok){ const err = new Error(errText(j.code, j.error || r.status)); err.code = j.code; throw err; }
+  return j;
+}
+function toast(msg, ms=6000){ const t=$('#toast'); t.textContent=msg; t.style.display='block'; clearTimeout(toast.h); toast.h=setTimeout(()=>t.style.display='none', ms); }
+
+let ST = null, cwd = null, tab = 'explore', wasScanning = false;
+const REG = new Map(); let regN = 0;
+const SEL = new Map();
+function reg(row){ const id = ++regN; REG.set(id,row); return id; }
+
+// ---------- language
+function applyStatic(){
+  document.documentElement.lang = LANG;
+  document.querySelectorAll('[data-i18n]').forEach(el=>el.textContent = t(el.dataset.i18n));
+  document.querySelectorAll('[data-i18n-title]').forEach(el=>el.title = t(el.dataset.i18nTitle));
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(el=>el.placeholder = t(el.dataset.i18nPlaceholder));
+  document.querySelectorAll('[data-i18n-aria-label]').forEach(el=>el.setAttribute('aria-label', t(el.dataset.i18nAriaLabel)));
+  document.querySelectorAll('#lang [data-lang]').forEach(b=>b.setAttribute('aria-pressed', String(b.dataset.lang===LANG)));
+}
+function setLang(l){
+  if(l===LANG) return;
+  if(tab==='search' && $('#sq')) viewSearch.state = readSearch();
+  LANG = l;
+  try{ localStorage.setItem(LANG_KEY, l); }catch(e){}
+  applyStatic(); paintStatus(); updSel(); render();
+}
+document.querySelectorAll('#lang [data-lang]').forEach(b=>b.onclick=()=>setLang(b.dataset.lang));
+applyStatic();
+
+// ---------- status
+async function status(){
+  try{ ST = await api('/api/status'); }catch(e){ $('#scan').textContent = t('status_error',{msg:e.message}); return; }
+  paintStatus();
+  const s = ST.scan;
+  $('#rescan').disabled = s.running;
+  if(wasScanning && !s.running){ toast(t('scan_done')); render(); }
+  wasScanning = s.running;
+  if(cwd===null){ cwd = ST.root; }
+  clearTimeout(status.h); status.h = setTimeout(status, s.running?2000:15000);
+}
+function paintStatus(){
+  if(!ST) return;
+  const d = ST.disk, pct = d.used/d.total*100;
+  $('#dm').style.width = pct.toFixed(1)+'%';
+  $('#dm').style.background = pct>92?'var(--bad)':pct>80?'var(--warn)':'var(--acc)';
+  $('#dused').textContent = t('disk_used',{used:fmt(d.used), total:fmt(d.total), pct:pf(pct)});
+  $('#dfree').textContent = fmt(d.free); $('#dfree').className = 'free'+(pct>92?' bad':'');
+  const s = ST.scan, m = ST.meta;
+  let txt;
+  if(s.running) txt = t('scan_running',{files:nf(s.files), bytes:fmt(s.bytes), elapsed:s.elapsed, current:s.current});
+  else if(m.scanned_at) txt = t('index_info',{files:nf(+m.files), dirs:nf(+m.dirs), date:dt(+m.scanned_at), duration:m.duration}) + (+m.errors? t('index_unreadable',{n:nf(+m.errors)})+(+m.as_root?'':t('index_sudo')):'');
+  else txt = s.error ? '❌ '+s.error : t('no_index');
+  if(s.error && !s.running) txt += t('last_error',{msg:s.error});
+  $('#scan').textContent = txt; $('#scan').title = txt;
+}
+$('#rescan').onclick = async ()=>{ await api('/api/scan',{method:'POST'}); wasScanning = true; status(); };
+
+// ---------- rows
+function rowHTML(r, opts={}){
+  const id = reg(r);
+  const isDir = r.kind===1, isMnt = r.kind===4;
+  const icon = isDir?'📁':isMnt?'🔗':r.kind===2?'↪️':r.kind===3?'⚙️':'📄';
+  const pct = opts.parent ? Math.max(0,Math.min(100,r.size/opts.parent*100)) : null;
+  const zip = `/dl/zip?path=${enc(r.path)}&t=${enc(T)}`;
+  const raw = `/dl/raw?path=${enc(r.path)}&t=${enc(T)}`;
+  const label = opts.full ? `${esc(r.name)}<span class="p">${esc(r.path)}</span>` : esc(r.name);
+  const warn = r.err ? ` <span class="warn" title="${esc(t('unreadable_title',{n:r.err}))}">⚠${nf(r.err)}</span>` : '';
+  return `<tr>
+    <td style="width:26px"><input type="checkbox" data-sel="${id}" ${SEL.has(r.path)?'checked':''}></td>
+    <td class="name">${icon} <a class="${isDir?'d':''}" data-act="nav" data-id="${id}" title="${esc(r.path)}">${label}</a>${warn}${isMnt?` <span class="muted">${esc(t('other_fs'))}</span>`:''}</td>
+    <td class="n"><b>${fmt(r.size)}</b>${r.asize!=null && r.asize>r.size*2.5 && r.asize>1<<20 ? `<br><span class="muted" title="${esc(t('apparent_title'))}">${esc(t('apparent',{size:fmt(r.asize)}))}</span>`:''}</td>
+    ${pct!==null?`<td class="pct"><div class="pbar"><div style="width:${pct.toFixed(1)}%"></div></div><span class="muted" style="font-size:11px">${pf(pct)}%</span></td>`:''}
+    <td class="n col-files muted">${isDir?nf(r.nfiles):''}</td>
+    <td class="n col-mt muted">${dt(r.mtime)}</td>
+    <td class="acts">
+      <button data-act="open" data-id="${id}" title="${esc(t('open_title'))}">📂</button>
+      <a href="${zip}" download title="${esc(t('zip_title'))}">${esc(t('zip'))}</a>
+      ${r.kind===0?`<a href="${raw}" download title="${esc(t('raw_title'))}">⬇</a>`:''}
+      <button class="del" data-act="del" data-id="${id}" title="${esc(t('delete_title'))}">🗑</button>
+    </td></tr>`;
+}
+function tableHTML(rows, opts={}){
+  if(!rows.length) return `<div class="empty">${esc(t('no_results'))}</div>`;
+  return `<table><thead><tr><th></th><th>${esc(t('col_name'))}</th><th style="text-align:right">${esc(t('col_size'))}</th>${opts.parent?`<th class="pct">${esc(t('col_pct'))}</th>`:''}<th class="col-files" style="text-align:right">${esc(t('col_files'))}</th><th class="col-mt" style="text-align:right">${esc(t('col_mtime'))}</th><th>${esc(t('col_actions'))}</th></tr></thead><tbody>${rows.map(r=>rowHTML(r,opts)).join('')}${opts.extra||''}</tbody></table>`;
+}
+
+// ---------- treemap (squarified)
+function squarify(items, x, y, w, h){
+  const out = []; const total = items.reduce((a,b)=>a+b.v,0); if(!total||w<=0||h<=0) return out;
+  const sc = w*h/total; let rest = items.map(it=>({it, a: it.v*sc}));
+  const worst = (r, side)=>{ let s=0,mx=0,mn=Infinity; for(const o of r){s+=o.a; mx=Math.max(mx,o.a); mn=Math.min(mn,o.a);} return Math.max(side*side*mx/(s*s), s*s/(side*side*mn)); };
+  while(rest.length){
+    const side = Math.min(w,h); let row=[rest[0]], i=1;
+    while(i<rest.length && worst(row.concat([rest[i]]),side) <= worst(row,side)){ row.push(rest[i]); i++; }
+    const s = row.reduce((a,b)=>a+b.a,0);
+    if(w>=h){ const cw=s/h; let cy=y; for(const o of row){ const ch=o.a/cw; out.push({it:o.it,x,y:cy,w:cw,h:ch}); cy+=ch; } x+=cw; w-=cw; }
+    else { const rh=s/w; let cx=x; for(const o of row){ const c2=o.a/rh; out.push({it:o.it,x:cx,y,w:c2,h:rh}); cx+=c2; } y+=rh; h-=rh; }
+    rest = rest.slice(i);
+  }
+  return out;
+}
+function hue(s){ let h=0; for(const c of s) h=(h*31+c.charCodeAt(0))>>>0; return h%360; }
+function treemap(el, kids, more){
+  const W = el.clientWidth, H = el.clientHeight;
+  const items = kids.filter(k=>k.size>0).map(k=>({v:k.size, r:k}));
+  if(more && more.size>0) items.push({v:more.size, r:{name:t('tm_more',{n:nf(more.count)}), size:more.size, kind:-1}});
+  const rects = squarify(items, 0, 0, W, H);
+  el.innerHTML = rects.map((o,i)=>{
+    const r=o.it.r, id = r.kind>=0?reg(r):0;
+    const ext = (r.name.match(/\.([^.]{1,10})$/)||[])[1]||'';
+    const bg = r.kind===1 ? `hsl(${(205+i*23)%360} 45% 38%)` : r.kind===-1 ? '#555' : `hsl(${hue(ext.toLowerCase())} 55% 42%)`;
+    const lab = o.w>50 && o.h>16 ? `${esc(r.name)}${o.h>30?`<small>${fmt(r.size)}</small>`:''}` : '';
+    return `<div class="c" data-act="${r.kind===-1?'':'nav'}" data-id="${id}" title="${esc(r.name)} — ${fmt(r.size)}" style="left:${o.x}px;top:${o.y}px;width:${o.w}px;height:${o.h}px;background:${bg}">${lab}</div>`;
+  }).join('');
+}
+
+// ---------- views
+async function viewExplore(){
+  const m = $('#main');
+  let d;
+  try{ d = await api('/api/dir?path='+enc(cwd)); }
+  catch(e){ const msg = e.code==='not_found' ? t('dir_not_indexed',{path:cwd}) : e.message; m.innerHTML = `<div class="empty">${esc(msg)}${ST&&ST.scan.running?`<br>${esc(t('scanning_now'))}`:''}</div>`; return; }
+  const crumbs = d.crumbs.map((c,i)=>`<a data-path="${esc(c.path)}" data-act="cd">${esc(i===0?c.path:c.name)}</a>`).join('<span>/</span>');
+  const e = d.entry;
+  const extra = d.more.count>0 ? `<tr><td></td><td class="muted" colspan="6">${esc(t('more_items',{n:nf(d.more.count), size:fmt(d.more.size)}))}</td></tr>`:'';
+  m.innerHTML = `<div class="crumbs">${d.crumbs.length>1?`<button data-act="up" title="${esc(t('up_title'))}">⬆</button>&nbsp;`:''}${crumbs}</div>
+    <div class="sum"><span>${esc(t('total'))} <b>${fmt(e.size)}</b></span><span><b>${nf(e.nfiles)}</b> ${esc(t('files_word',{count:e.nfiles}))}</span>${e.err?`<span class="warn">${esc(t('unreadable_items',{n:nf(e.err)}))}${ST&&ST.is_root?'':' (sudo)'}</span>`:''}
+    <span class="acts"><button data-act="open" data-id="${reg(e)}">${esc(t('open_fm'))}</button><a href="/dl/zip?path=${enc(e.path)}&t=${enc(T)}" download>${esc(t('zip_folder'))}</a><button data-act="topHere">${esc(t('top_here'))}</button></span></div>
+    <div class="tm" id="tm"></div>${tableHTML(d.children,{parent:e.size, extra})}`;
+  treemap($('#tm'), d.children, d.more);
+}
+let searchTimer;
+const readSearch = () => ({q:$('#sq').value, kind:$('#sk').value, min:$('#smin').value, sort:$('#ss').value, under:$('#su').checked});
+function viewSearch(){
+  const m = $('#main');
+  const prev = viewSearch.state || {q:'',kind:'all',min:'',sort:'size',under:false};
+  m.innerHTML = `<div class="toolbar">
+    <input type="search" id="sq" placeholder="${esc(t('search_ph'))}" value="${esc(prev.q)}" autofocus>
+    <select id="sk"><option value="all">${esc(t('kind_all'))}</option><option value="file">${esc(t('kind_file'))}</option><option value="dir">${esc(t('kind_dir'))}</option></select>
+    <input id="smin" placeholder="${esc(t('min_ph'))}" size="10" value="${esc(prev.min)}">
+    <select id="ss"><option value="size">${esc(t('sort_size'))}</option><option value="mtime">${esc(t('sort_mtime'))}</option><option value="name">${esc(t('sort_name'))}</option></select>
+    <label class="muted"><input type="checkbox" id="su" ${prev.under?'checked':''}> ${esc(t('only_under'))} <code>${esc(cwd)}</code></label>
+  </div><div class="muted" id="sinfo" style="margin-bottom:8px">${t('search_help_html')}</div><div id="sres"></div>`;
+  $('#sk').value = prev.kind; $('#ss').value = prev.sort;
+  const run = async ()=>{
+    const s = viewSearch.state = readSearch();
+    if(!s.q.trim() && !s.min){ $('#sres').innerHTML=''; return; }
+    try{
+      const r = await api(`/api/search?q=${enc(s.q)}&kind=${s.kind}&min=${enc(s.min)}&sort=${s.sort}&limit=1000${s.under?'&under='+enc(cwd):''}`);
+      const n = r.results.length;
+      $('#sinfo').textContent = t('search_info',{count:n, n:nf(n)+(n>=1000?'+':''), ms:nf(r.ms), size:fmt(r.results.reduce((a,b)=>a+b.size,0))});
+      $('#sres').innerHTML = tableHTML(r.results,{full:true});
+    }catch(e){ $('#sinfo').textContent = e.message; }
+  };
+  const deb = ()=>{ clearTimeout(searchTimer); searchTimer=setTimeout(run,220); };
+  ['#sq','#smin'].forEach(s=>$(s).addEventListener('input',deb));
+  ['#sk','#ss','#su'].forEach(s=>$(s).addEventListener('change',run));
+  $('#sq').focus(); run();
+}
+async function viewTop(){
+  const m = $('#main'); const under = viewTop.under;
+  m.innerHTML = `<div class="toolbar"><label><input type="checkbox" id="tu" ${under?'checked':''}> ${esc(t('only_under'))} <code>${esc(cwd)}</code></label><span class="muted" id="tinfo">${esc(t('loading'))}</span></div><div id="tres"></div>`;
+  $('#tu').onchange = ()=>{ viewTop.under = $('#tu').checked; viewTop(); };
+  try{
+    const r = await api('/api/top?limit=500'+(under?'&under='+enc(cwd):''));
+    const n = r.results.length;
+    $('#tinfo').textContent = t('top_info',{count:n, n:nf(n), size:fmt(r.results.reduce((a,b)=>a+b.size,0))});
+    $('#tres').innerHTML = tableHTML(r.results,{full:true});
+  }catch(e){ $('#tinfo').textContent = e.message; }
+}
+async function viewExt(){
+  const m = $('#main');
+  try{
+    const r = await api('/api/ext'); const tot = r.results.reduce((a,b)=>a+b.size,0);
+    m.innerHTML = `<p class="muted">${esc(t('ext_intro'))}</p><table><thead><tr><th>${esc(t('col_ext'))}</th><th style="text-align:right">${esc(t('col_size'))}</th><th class="pct">%</th><th style="text-align:right">${esc(t('col_nfiles'))}</th></tr></thead><tbody>${
+      r.results.map(x=>`<tr><td class="name"><a class="d" data-act="ext" data-ext="${esc(x.ext)}">${x.ext?'.'+esc(x.ext):esc(t('no_ext'))}</a></td><td class="n"><b>${fmt(x.size)}</b></td><td class="pct"><div class="pbar"><div style="width:${(x.size/tot*100).toFixed(1)}%;background:hsl(${hue(x.ext)} 55% 45%)"></div></div></td><td class="n muted">${nf(x.n)}</td></tr>`).join('')}</tbody></table>`;
+  }catch(e){ m.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+// Suggestion label/hint in the UI language, the API's text as fallback.
+const sugg = (x, f) => { const s = I18N[LANG].sugg[x.key]; return s && s[f] ? s[f] : x[f]; };
+async function viewSuggest(){
+  const m = $('#main');
+  try{
+    const r = await api('/api/suggest');
+    m.innerHTML = `<p class="muted">${esc(t('sugg_intro'))}</p><table><thead><tr><th></th><th>${esc(t('col_path'))}</th><th style="text-align:right">${esc(t('col_size'))}</th><th>${esc(t('col_howto'))}</th><th>${esc(t('col_actions'))}</th></tr></thead><tbody>${
+      r.results.map(x=>{ const id=reg(x), hint=sugg(x,'hint'); return `<tr><td><input type="checkbox" data-sel="${id}" ${SEL.has(x.path)?'checked':''}></td><td class="name"><a class="d" data-act="nav" data-id="${id}">${esc(sugg(x,'label'))}</a><span class="p">${esc(x.path)}</span>${x.err?` <span class="warn">${esc(t('sugg_unreadable',{n:nf(x.err)}))}</span>`:''}</td><td class="n"><b>${x.size==null?`<span class="muted">${esc(t('na'))}</span>`:fmt(x.size)}</b></td><td>${hint?`<code>${esc(hint)}</code>`:''}</td><td class="acts"><button data-act="open" data-id="${id}" title="${esc(t('open_title'))}">📂</button><a href="/dl/zip?path=${enc(x.path)}&t=${enc(T)}" download>${esc(t('zip'))}</a><button class="del" data-act="del" data-id="${id}" title="${esc(t('delete_title'))}">🗑</button></td></tr>`;}).join('')}</tbody></table>`;
+  }catch(e){ m.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+function render(){
+  REG.clear();
+  document.querySelectorAll('#tabs a').forEach(a=>a.classList.toggle('on', a.dataset.tab===tab));
+  ({explore:viewExplore, search:viewSearch, top:viewTop, ext:viewExt, suggest:viewSuggest})[tab]();
+}
+function go(t){ tab=t; render(); }
+function explore(p){ cwd=p; tab='explore'; render(); window.scrollTo(0,0); }
+
+// ---------- actions
+async function del(items){
+  const tot = items.reduce((a,b)=>a+(b.size||0),0);
+  const list = items.slice(0,15).map(i=>`  • ${i.path}  (${fmt(i.size)})`).join('\n') + (items.length>15?'\n'+t('del_more',{n:nf(items.length-15)}):'');
+  if(!confirm(t('del_confirm',{list, size:fmt(tot)}))) return;
+  toast(t('deleting'), 60000);
+  try{
+    const r = await api('/api/delete',{method:'POST', body:JSON.stringify({paths:items.map(i=>i.path)})});
+    const bad = r.results.filter(x=>!x.ok);
+    let msg = t('del_done',{size:fmt(Math.max(0,r.freed)), n:nf(r.results.length-bad.length)});
+    if(bad.length) msg += '\n' + t('del_errors',{count:bad.length, n:nf(bad.length)}) + '\n' + bad.map(b=>`${b.path}: ${errText(b.code, b.error)}${b.details?'\n   '+b.details.slice(0,3).join('\n   '):''}`).join('\n');
+    if(r.scanning) msg += '\n'+t('del_scanning');
+    toast(msg, bad.length?20000:6000);
+    items.forEach(i=>SEL.delete(i.path)); updSel();
+  }catch(e){ toast('❌ '+e.message, 15000); }
+  status(); render();
+}
+function updSel(){
+  const n = SEL.size; const tot = [...SEL.values()].reduce((a,b)=>a+(b.size||0),0);
+  $('#selbar').style.display = n?'flex':'none';
+  $('#selinfo').textContent = t('sel_info',{n:nf(n), size:fmt(tot)});
+}
+$('#selclear').onclick = ()=>{ SEL.clear(); updSel(); document.querySelectorAll('[data-sel]').forEach(c=>c.checked=false); };
+$('#seldel').onclick = ()=> del([...SEL.values()]);
+document.addEventListener('change', e=>{
+  const id = e.target.dataset.sel; if(!id) return;
+  const r = REG.get(+id); if(!r) return;
+  if(e.target.checked) SEL.set(r.path, r); else SEL.delete(r.path);
+  updSel();
+});
+document.addEventListener('click', async e=>{
+  const el = e.target.closest('[data-act]'); if(!el || !el.dataset.act) return;
+  const act = el.dataset.act, r = REG.get(+el.dataset.id);
+  if(act==='nav' && r){ (r.kind===1||r.kind===4) ? explore(r.path) : explore(r.path.replace(/\/[^/]*$/,'')||'/'); }
+  else if(act==='cd') explore(el.dataset.path);
+  else if(act==='up') explore(cwd.replace(/\/[^/]*$/,'')||'/');
+  else if(act==='open' && r){ try{ const x = await api('/api/open',{method:'POST', body:JSON.stringify({path:r.path})}); toast(t('opened',{path:x.opened}), 2500);}catch(err){ toast('❌ '+err.message); } }
+  else if(act==='del' && r) del([r]);
+  else if(act==='topHere'){ viewTop.under = true; go('top'); }
+  else if(act==='ext'){ viewSearch.state = {q:'ext:'+(el.dataset.ext||'""'), kind:'file', min:'', sort:'size', under:false}; go('search'); }
+});
+document.querySelectorAll('#tabs a').forEach(a=>a.onclick=()=>go(a.dataset.tab));
+document.addEventListener('keydown', e=>{ if(e.key==='/' && !/INPUT|SELECT/.test(document.activeElement.tagName)){ e.preventDefault(); go('search'); } if(e.key==='Backspace' && tab==='explore' && !/INPUT|SELECT/.test(document.activeElement.tagName)){ e.preventDefault(); explore(cwd.replace(/\/[^/]*$/,'')||'/'); } });
+let rsz; window.addEventListener('resize', ()=>{ clearTimeout(rsz); rsz=setTimeout(()=>{ if(tab==='explore') render(); },200); });
+status().then(render);
+</script></body></html>

@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag matches Cargo.toml version
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [ "${GITHUB_REF_NAME#v}" != "$ver" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $ver" >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cross
+        run: cargo install cross --locked --version 0.2.5
+      - name: Build
+        run: cross build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        run: |
+          name=spacehound-${{ matrix.target }}
+          mkdir "$name"
+          cp target/${{ matrix.target }}/release/spacehound README.md README.it.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$name"/
+          # flat archive: the binary sits at the top level (matches bin-dir in Cargo.toml for cargo-binstall)
+          tar -C "$name" -czf "$name.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spacehound-${{ matrix.target }}
+          path: spacehound-${{ matrix.target }}.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum spacehound-*.tar.gz > SHA256SUMS
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "spacehound ${GITHUB_REF_NAME#v}" \
+            --generate-notes
+      # No automatic `cargo publish`: crates.io publication is done by hand.

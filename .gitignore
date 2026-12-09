@@ -1,0 +1,8 @@
+dist/
+.cache/
+target/
+*.db
+*.db.new
+token
+__pycache__/
+/target
