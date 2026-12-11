@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1
+
+- **Debian packages** (`spacehound_<version>-1_amd64.deb` and `_arm64.deb`) are attached to the GitHub releases and
+  listed in `SHA256SUMS`. They only install the static binary in `/usr/bin` and the docs: no service is created, run
+  `spacehound setup` afterwards.
+- Setup: «Update the installed binary» tells you to install the newer `.deb` when spacehound runs from the package
+  (`/usr/bin/spacehound`) instead of copying anything.
+
 ## 1.1.0
 
 - **▶ cleanup actions** in the Suggestions view: a fixed allowlist of commands that only clear caches rebuilt when

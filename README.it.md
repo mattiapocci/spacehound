@@ -10,7 +10,7 @@ runtime.
 
 ## Installazione
 
-Scegli **uno** di questi tre modi, poi lancia `spacehound setup` (vedi sotto).
+Scegli **uno** di questi quattro modi, poi lancia `spacehound setup` (vedi sotto).
 
 1. **Binario precompilato con cargo-binstall** (binario statico, installato in pochi secondi, nessun compilatore):
 
@@ -39,7 +39,24 @@ Scegli **uno** di questi tre modi, poi lancia `spacehound setup` (vedi sotto).
    Il binario finisce in `~/.cargo/bin`, che deve essere nel `PATH` (rustup lo configura da solo; altrimenti aggiungi
    `export PATH="$HOME/.cargo/bin:$PATH"` a `~/.bashrc` o `~/.zshrc` e apri un nuovo terminale).
 
-3. **Archivio precompilato da [GitHub Releases](https://github.com/mattiapocci/spacehound/releases)** (binari Linux
+3. **Pacchetto Debian / Ubuntu / Kali (.deb)** da [GitHub Releases](https://github.com/mattiapocci/spacehound/releases)
+   (amd64 e arm64; binario statico, nessuna dipendenza, nessun servizio viene avviato):
+
+   ```bash
+   cd "$(mktemp -d)"
+   A=amd64                              # oppure arm64
+   curl -LO https://github.com/mattiapocci/spacehound/releases/latest/download/SHA256SUMS
+   V=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/mattiapocci/spacehound/releases/latest)
+   V=${V##*/v}
+   curl -LO https://github.com/mattiapocci/spacehound/releases/latest/download/spacehound_${V}-1_$A.deb
+   sha256sum -c --ignore-missing SHA256SUMS && sudo apt install ./spacehound_${V}-1_$A.deb
+   ```
+
+   Poi lancia `spacehound setup`. Per aggiornare installa il `.deb` più recente allo stesso modo
+   (`sudo apt install ./spacehound_*.deb`); la voce «Aggiorna il binario installato» del setup te lo ricorda quando il
+   binario è `/usr/bin/spacehound`.
+
+4. **Archivio precompilato da [GitHub Releases](https://github.com/mattiapocci/spacehound/releases)** (binari Linux
    statici per x86_64 e aarch64): scarica, verifica e installa in `~/.local/bin`:
 
    ```bash

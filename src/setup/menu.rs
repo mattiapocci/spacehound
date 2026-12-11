@@ -5,7 +5,7 @@
 //! loginctl, sudo, firewall, other programs' processes) is printed and skipped.
 
 use super::conf::{shell_quote, Autostart, Expose, InstallConf, Mode};
-use super::unit::{exec_path, system_unit, user_unit, ROOT_BIN, SYS_UNIT, UNIT};
+use super::unit::{exec_path, is_deb_bin, system_unit, user_unit, ROOT_BIN, SYS_UNIT, UNIT};
 use super::{
     access_urls, conf_path, data_dir, iface_choices, load_conf_or_default, read_token,
     uncertifiable_ips, uses_tls, Lang,
@@ -1703,6 +1703,16 @@ impl Setup {
         self.title(self.t("Aggiorna", "Update"));
         if !self.installed() {
             self.warn(self.t("non installato", "not installed"));
+            return Ok(());
+        }
+        let real = std::fs::canonicalize(&self.exe).unwrap_or_else(|_| self.exe.clone());
+        if is_deb_bin(&real) {
+            self.warn(self.t(
+                "spacehound è installato dal pacchetto .deb: per aggiornarlo installa il nuovo .deb \
+                 (sudo apt install ./spacehound_<versione>-1_<arch>.deb, o dpkg -i), poi riavvia il servizio.",
+                "spacehound was installed from the .deb package: to update it install the newer .deb \
+                 (sudo apt install ./spacehound_<version>-1_<arch>.deb, or dpkg -i), then restart the service.",
+            ));
             return Ok(());
         }
         let target = self.run_exe(&c);

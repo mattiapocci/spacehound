@@ -24,6 +24,14 @@ pub fn exec_path(mode: Mode, current_exe: &Path) -> PathBuf {
     }
 }
 
+/// Path of the binary installed by the Debian package.
+pub const DEB_BIN: &str = "/usr/bin/spacehound";
+
+/// True when `exe` (already resolved) is the packaged binary: updates then go through apt/dpkg.
+pub fn is_deb_bin(exe: &Path) -> bool {
+    exe == Path::new(DEB_BIN)
+}
+
 fn trusted_system_bin(exe: &Path) -> Option<PathBuf> {
     let real = std::fs::canonicalize(exe).ok()?;
     let dir = real.parent()?;
@@ -104,4 +112,19 @@ pub fn system_unit(c: &InstallConf, exe: &Path, user: &RealUser) -> String {
         exec_start(c, exe),
         name = user.name,
     )
+}
+
+#[cfg(test)]
+mod deb_tests {
+    use super::*;
+
+    #[test]
+    fn only_usr_bin_is_the_package() {
+        assert!(is_deb_bin(Path::new("/usr/bin/spacehound")));
+        assert!(!is_deb_bin(Path::new("/usr/local/bin/spacehound")));
+        assert!(!is_deb_bin(Path::new(
+            "/usr/local/lib/spacehound/spacehound"
+        )));
+        assert!(!is_deb_bin(Path::new("/home/u/.cargo/bin/spacehound")));
+    }
 }

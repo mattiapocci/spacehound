@@ -1,6 +1,6 @@
 [package]
 name = "spacehound"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 rust-version = "1.85"
 description = "Find what's eating your disk: indexed web UI (treemap, instant search, cleanup) in a single binary"
@@ -16,6 +16,24 @@ exclude = ["ROADMAP.md", "legacy/", "target/", "docs/", "tools/", "dist/", ".sup
 pkg-url = "{ repo }/releases/download/v{ version }/spacehound-{ target }.tar.gz"
 pkg-fmt = "tgz"
 bin-dir = "{ bin }{ binary-ext }"
+
+[package.metadata.deb]
+maintainer = "mattiapocci <49899160+mattiapocci@users.noreply.github.com>"
+section = "utils"
+priority = "optional"
+license-file = ["LICENSE-MIT", "0"]
+# static (musl) binary: no shared-library dependencies
+depends = ""
+extended-description = """\
+spacehound finds what is eating your disk: an indexed web UI with a treemap, \
+instant search and cleanup suggestions, in a single static binary. \
+Run `spacehound setup` after installing to configure it as a service."""
+assets = [
+    ["target/release/spacehound", "usr/bin/spacehound", "755"],
+    ["README.md", "usr/share/doc/spacehound/README.md", "644"],
+    ["README.it.md", "usr/share/doc/spacehound/README.it.md", "644"],
+    ["CHANGELOG.md", "usr/share/doc/spacehound/CHANGELOG.md", "644"],
+]
 
 [dependencies]
 anyhow = "1.0.105"

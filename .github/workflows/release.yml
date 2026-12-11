@@ -35,10 +35,17 @@ jobs:
           cp target/${{ matrix.target }}/release/spacehound README.md README.it.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$name"/
           # flat archive: the binary sits at the top level (matches bin-dir in Cargo.toml for cargo-binstall)
           tar -C "$name" -czf "$name.tar.gz" .
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked --version 3.8.0
+      - name: Debian package
+        # packages the musl binary built above (no rebuild); output: spacehound_<version>-1_<arch>.deb
+        run: cargo deb --no-build --no-strip --target ${{ matrix.target }} --output .
       - uses: actions/upload-artifact@v4
         with:
           name: spacehound-${{ matrix.target }}
-          path: spacehound-${{ matrix.target }}.tar.gz
+          path: |
+            spacehound-${{ matrix.target }}.tar.gz
+            spacehound_*.deb
 
   release:
     needs: build
@@ -50,7 +57,7 @@ jobs:
           merge-multiple: true
       - name: Checksums
         working-directory: dist
-        run: sha256sum spacehound-*.tar.gz > SHA256SUMS
+        run: sha256sum spacehound-*.tar.gz spacehound_*.deb > SHA256SUMS
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

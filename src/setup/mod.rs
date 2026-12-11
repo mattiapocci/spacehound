@@ -6,7 +6,7 @@ pub mod unit;
 
 pub use conf::{server_args, Autostart, Expose, InstallConf, Mode};
 pub use menu::run_menu;
-pub use unit::{exec_path, system_unit, user_unit, ROOT_BIN, SYS_UNIT, UNIT};
+pub use unit::{exec_path, is_deb_bin, system_unit, user_unit, ROOT_BIN, SYS_UNIT, UNIT};
 
 use anyhow::{bail, Result};
 use std::net::Ipv4Addr;
