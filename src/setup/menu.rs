@@ -6,7 +6,10 @@
 
 use super::conf::{shell_quote, Autostart, Expose, InstallConf, Mode};
 use super::unit::{exec_path, system_unit, user_unit, ROOT_BIN, SYS_UNIT, UNIT};
-use super::{access_urls, conf_path, data_dir, load_conf_or_default, read_token, Lang};
+use super::{
+    access_urls, conf_path, data_dir, iface_choices, load_conf_or_default, read_token, uses_tls,
+    Lang,
+};
 use crate::env::{real_user, RealUser};
 use crate::net::{is_vpn_iface, list_ifaces};
 use anyhow::{bail, Context, Result};
@@ -729,10 +732,7 @@ impl Setup {
     fn iface_labels(&self) -> (Vec<String>, Vec<String>) {
         let mut names = vec![];
         let mut labels = vec![];
-        for (name, ip) in list_ifaces() {
-            if name == "lo" {
-                continue;
-            }
+        for (name, base) in iface_choices(&list_ifaces()) {
             let note = if is_vpn_iface(&name) {
                 format!(
                     " {}",
@@ -755,10 +755,22 @@ impl Setup {
             } else {
                 String::new()
             };
-            labels.push(format!("{name}  {ip}{note}"));
+            labels.push(format!("{base}{note}"));
             names.push(name);
         }
         (names, labels)
+    }
+
+    /// What to expect from the self-signed HTTPS certificate.
+    fn https_note(&self) {
+        self.dim(self.t(
+            "Sulla rete il servizio usa HTTPS con un certificato autofirmato: il browser avvisa una volta \
+             (accetta l'eccezione), oppure scarica il certificato dall'interfaccia (link in fondo alla pagina) \
+             e importalo in Windows / nel browser per togliere l'avviso. Confronta l'impronta SHA-256.",
+            "On the network the service uses HTTPS with a self-signed certificate: the browser warns once \
+             (accept the exception), or download the certificate from the web UI (link at the bottom of the page) \
+             and import it into Windows / the browser to remove the warning. Compare the SHA-256 fingerprint.",
+        ));
     }
 
     fn ask_expose(&self, c: &mut InstallConf) -> Result<()> {
@@ -833,6 +845,7 @@ impl Setup {
                         "The IP is read at startup: if DHCP changes it, just restart the service.",
                     ));
                     c.expose = Expose::Iface(name);
+                    self.https_note();
                 }
                 _ => {
                     self.warn(self.t(
@@ -840,8 +853,8 @@ impl Setup {
                         "Reachable from EVERY network this machine is connected to (customer VPN included).",
                     ));
                     self.warn(self.t(
-                        "HTTP in chiaro: chi ha il token può cancellare file.",
-                        "Plain HTTP: anyone with the token can delete files.",
+                        "HTTPS con certificato autofirmato: chi ha il token può cancellare file.",
+                        "HTTPS with a self-signed certificate: anyone with the token can delete files.",
                     ));
                     let word = self.t("SI", "YES");
                     let q = format!(
@@ -852,6 +865,7 @@ impl Setup {
                     let r = self.ask(&q, "")?;
                     if r == word {
                         c.expose = Expose::All;
+                        self.https_note();
                     } else {
                         self.say(
                             self.t("annullato, uso solo locale", "cancelled, using local only"),
@@ -1477,8 +1491,19 @@ impl Setup {
             ));
             return;
         };
-        for u in access_urls(c, &token, &list_ifaces()) {
+        let ifaces = list_ifaces();
+        for u in access_urls(c, &token, &ifaces) {
             self.say(&format!("  {}", self.paint("1;32", &u)));
+        }
+        if uses_tls(c, &ifaces) {
+            match crate::tls::stored_fingerprint(&self.data) {
+                Some(fp) => self.say(&format!("  Certificate SHA-256: {fp}")),
+                None => self.dim(self.t(
+                    "  (certificato HTTPS non ancora creato: lo crea il servizio all'avvio)",
+                    "  (HTTPS certificate not created yet: the service creates it at startup)",
+                )),
+            }
+            self.https_note();
         }
         if c.expose == Expose::Local {
             self.dim(&format!(

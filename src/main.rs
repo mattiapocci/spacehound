@@ -5,6 +5,7 @@ use spacehound::env::{load_or_create_token, paths, real_user, Paths};
 use spacehound::opener::Opener;
 use spacehound::scan::Scanner;
 use spacehound::server::{router, AppState};
+use spacehound::tls::{self, TlsMode};
 use spacehound::util::{abspath, clean_name};
 use spacehound::{index, net, setup};
 use std::collections::HashSet;
@@ -44,7 +45,7 @@ struct ServeArgs {
     /// Listen address
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
-    /// Listen on this interface's IPv4 address (e.g. eth1), resolved at startup
+    /// Listen on every IPv4 address of this interface (e.g. eth1), resolved at startup
     #[arg(long)]
     iface: Option<String>,
     #[arg(long, default_value_t = 8765)]
@@ -61,6 +62,9 @@ struct ServeArgs {
     /// File manager command used to open folders (default: thunar, else xdg-open)
     #[arg(long, value_name = "CMD")]
     file_manager: Option<String>,
+    /// HTTPS with a self-signed certificate: auto = on unless listening on loopback only
+    #[arg(long, value_enum, default_value = "auto")]
+    tls: TlsMode,
 }
 
 const IFACE_WAIT: Duration = Duration::from_secs(120);
@@ -218,32 +222,65 @@ fn vpn_ifaces(
     out
 }
 
-async fn shutdown_signal() {
+/// SIGTERM / SIGINT, registered now (before the banner announces the server),
+/// so a signal sent right after the `Open:` line stops it cleanly.
+fn shutdown_signal() -> impl std::future::Future<Output = ()> {
     use tokio::signal::unix::{signal, SignalKind};
     let mut term = signal(SignalKind::terminate()).ok();
-    let term = async {
-        match term.as_mut() {
-            Some(t) => {
-                t.recv().await;
-            }
-            None => std::future::pending().await,
+    let mut int = signal(SignalKind::interrupt()).ok();
+    async move {
+        tokio::select! {
+            () = recv_or_pending(term.as_mut()) => {}
+            () = recv_or_pending(int.as_mut()) => {}
         }
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        () = term => {}
     }
 }
 
-fn serve(a: ServeArgs) -> Result<()> {
-    let mut host = a.host;
-    if let Some(iface) = &a.iface {
-        host = net::wait_iface_ipv4(iface, IFACE_WAIT)?.to_string();
+async fn recv_or_pending(s: Option<&mut tokio::signal::unix::Signal>) {
+    match s {
+        Some(s) => {
+            s.recv().await;
+        }
+        None => std::future::pending().await,
     }
+}
+
+/// The `Host` values accepted for a bound address and port (IPv6 in brackets).
+fn host_with_port(ip: IpAddr, port: u16) -> String {
+    match ip {
+        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+        IpAddr::V4(v4) => format!("{v4}:{port}"),
+    }
+}
+
+/// Every IP the machine has (for the certificate of a wildcard bind).
+fn machine_ips() -> Vec<IpAddr> {
+    net::list_addrs()
+        .into_iter()
+        .filter_map(|(_, ip)| ip)
+        .filter(|ip| match ip {
+            IpAddr::V4(_) => true,
+            // link-local IPv6 needs a zone id: not usable in a URL host
+            IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+        })
+        .collect()
+}
+
+fn serve(a: ServeArgs) -> Result<()> {
+    // --iface: every IPv4 address of the interface, one listener each
+    let hosts: Vec<String> = match &a.iface {
+        Some(iface) => net::wait_iface_ipv4s(iface, IFACE_WAIT)?
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        None => vec![a.host.clone()],
+    };
     let cwd = std::env::current_dir().context("current directory")?;
     let root = abspath(&a.root, &cwd);
     let root_str = clean_name(root.as_os_str());
-    let check_host = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1");
+    let check_host = hosts
+        .iter()
+        .all(|h| matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1"));
 
     let user = real_user();
     let paths = paths(&user);
@@ -268,40 +305,80 @@ fn serve(a: ServeArgs) -> Result<()> {
         .enable_all()
         .build()?;
     rt.block_on(async move {
-        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), a.port))
-            .await
-            .with_context(|| format!("resolve {host}"))?
-            .collect();
-        let addr = pick_bind_addr(&addrs).with_context(|| format!("resolve {host}: no address"))?;
-        let listener = tokio::net::TcpListener::bind(addr)
-            .await
-            .with_context(|| format!("listen on {host}:{}", a.port))?;
-        let port = listener.local_addr()?.port();
-        let allowed_hosts: HashSet<String> = ["127.0.0.1", "localhost", "[::1]"]
+        let mut ips: Vec<IpAddr> = Vec::new();
+        for host in &hosts {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), a.port))
+                .await
+                .with_context(|| format!("resolve {host}"))?
+                .collect();
+            let addr =
+                pick_bind_addr(&addrs).with_context(|| format!("resolve {host}: no address"))?;
+            if !ips.contains(&addr.ip()) {
+                ips.push(addr.ip());
+            }
+        }
+        let listeners = net::bind_all(&ips, a.port).await?;
+        let port = listeners[0].local_addr()?.port();
+        let tls = if a.tls.enabled(&ips) {
+            let hostname = nix::unistd::gethostname()
+                .ok()
+                .and_then(|h| h.into_string().ok());
+            let sans = tls::sans_for(&ips, &machine_ips(), hostname.as_deref());
+            let (loaded, _) = tls::load_or_create(&paths, &sans).context("TLS certificate")?;
+            Some(loaded)
+        } else {
+            None
+        };
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        let mut allowed_hosts: HashSet<String> = ["127.0.0.1", "localhost", "[::1]"]
             .iter()
             .map(|h| format!("{h}:{port}"))
             .collect();
+        allowed_hosts.extend(ips.iter().map(|ip| host_with_port(*ip, port)));
+        let stop_signal = shutdown_signal();
         let is_root = nix::unistd::geteuid().is_root();
         say(&format!(
             "spacehound  root={root_str}  user={}{}",
             user.name,
             if is_root { " (root via sudo)" } else { "" }
         ));
-        say(&format!(
-            "Open:  http://{}:{port}/?t={token}",
-            shown_host(&host)
-        ));
-        if !check_host {
+        for host in &hosts {
             say(&format!(
-                "WARNING: listening on {host} (plain HTTP). Anyone with the token can delete files."
+                "Open:  {scheme}://{}:{port}/?t={token}",
+                shown_host(host)
             ));
         }
-        let bound = listener.local_addr()?.ip();
-        for iface in vpn_ifaces(a.iface.as_deref(), bound, &net::list_addrs()) {
+        if let Some(t) = &tls {
+            say(&format!("Certificate SHA-256: {}", t.fingerprint()));
+        }
+        for host in hosts
+            .iter()
+            .filter(|h| !matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1"))
+        {
+            let how = if tls.is_some() {
+                "HTTPS, self-signed certificate"
+            } else {
+                "plain HTTP"
+            };
+            say(&format!(
+                "WARNING: listening on {host} ({how}). Anyone with the token can delete files."
+            ));
+        }
+        let addrs = net::list_addrs();
+        let mut vpns: Vec<String> = Vec::new();
+        for ip in &ips {
+            for i in vpn_ifaces(a.iface.as_deref(), *ip, &addrs) {
+                if !vpns.contains(&i) {
+                    vpns.push(i);
+                }
+            }
+        }
+        for iface in vpns {
             say(&format!(
                 "WARNING: {iface} looks like a VPN/tunnel interface: spacehound is exposed on it."
             ));
         }
+        let config = tls.as_ref().map(|t| Arc::clone(&t.config));
         let state = Arc::new(AppState {
             token,
             root,
@@ -310,13 +387,40 @@ fn serve(a: ServeArgs) -> Result<()> {
             scanner,
             opener: Opener::detect(a.file_manager),
             cleanup: Cleanup::default(),
+            tls_cert: tls.map(|t| t.cert_pem.into_bytes()),
             check_host,
             allowed_hosts,
         });
-        axum::serve(listener, router(state))
-            .with_graceful_shutdown(shutdown_signal())
-            .await
-            .context("server")
+        let app = router(state);
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            stop_signal.await;
+            let _ = stop_tx.send(true);
+        });
+        let mut servers = tokio::task::JoinSet::new();
+        for l in listeners {
+            let (app, mut stop) = (app.clone(), stop_rx.clone());
+            let stopped = async move {
+                let _ = stop.wait_for(|s| *s).await;
+            };
+            match &config {
+                Some(c) => {
+                    let l = tls::TlsListener::new(l, Arc::clone(c))?;
+                    servers.spawn(async move {
+                        axum::serve(l, app).with_graceful_shutdown(stopped).await
+                    });
+                }
+                None => {
+                    servers.spawn(async move {
+                        axum::serve(l, app).with_graceful_shutdown(stopped).await
+                    });
+                }
+            }
+        }
+        while let Some(r) = servers.join_next().await {
+            r.context("server")?.context("server")?;
+        }
+        Ok(())
     })
 }
 

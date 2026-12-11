@@ -1,8 +1,8 @@
 //! Network interfaces (port of `iface_ip`).
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use nix::ifaddrs::getifaddrs;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_secs(2);
@@ -45,6 +45,60 @@ pub fn iface_ipv4(name: &str) -> Option<Ipv4Addr> {
         .into_iter()
         .find(|(n, _)| n == name)
         .map(|(_, ip)| ip)
+}
+
+/// Every IPv4 address of `name` in `list`, each once, in kernel order.
+pub fn ipv4s_of(name: &str, list: &[(String, Ipv4Addr)]) -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    for (n, ip) in list {
+        if n == name && !out.contains(ip) {
+            out.push(*ip);
+        }
+    }
+    out
+}
+
+/// Each interface once (first-seen order) with all its IPv4 addresses.
+pub fn group_ifaces(list: &[(String, Ipv4Addr)]) -> Vec<(String, Vec<Ipv4Addr>)> {
+    let mut out: Vec<(String, Vec<Ipv4Addr>)> = Vec::new();
+    for (n, _) in list {
+        if !out.iter().any(|(o, _)| o == n) {
+            out.push((n.clone(), ipv4s_of(n, list)));
+        }
+    }
+    out
+}
+
+/// Wait up to `timeout` for `name` to get IPv4 addresses (boot / DHCP), checking every 2 s;
+/// returns all of them.
+pub fn wait_iface_ipv4s(name: &str, timeout: Duration) -> Result<Vec<Ipv4Addr>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let ips = ipv4s_of(name, &list_ifaces());
+        if !ips.is_empty() {
+            return Ok(ips);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            bail!("interface {name}: no IPv4 address");
+        }
+        std::thread::sleep(left.min(POLL));
+    }
+}
+
+/// One listener per address: the first on `port`, the others on the port the
+/// first one got (so `port` 0 gives every address the same port).
+pub async fn bind_all(ips: &[IpAddr], port: u16) -> Result<Vec<tokio::net::TcpListener>> {
+    let mut out: Vec<tokio::net::TcpListener> = Vec::new();
+    let mut port = port;
+    for ip in ips {
+        let l = tokio::net::TcpListener::bind((*ip, port))
+            .await
+            .with_context(|| format!("listen on {}", SocketAddr::new(*ip, port)))?;
+        port = l.local_addr()?.port();
+        out.push(l);
+    }
+    Ok(out)
 }
 
 /// Wait up to `timeout` for `name` to get an IPv4 address (boot / DHCP), checking every 2 s.

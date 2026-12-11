@@ -28,6 +28,8 @@ pub struct AppState {
     pub scanner: Arc<Scanner>,
     pub opener: Opener,
     pub cleanup: Cleanup,
+    /// PEM of the HTTPS certificate, served at `/spacehound.crt` (None without TLS).
+    pub tls_cert: Option<Vec<u8>>,
     pub check_host: bool,
     pub allowed_hosts: HashSet<String>,
 }

@@ -9,7 +9,7 @@ use crate::suggest::suggestions;
 use crate::util::parse_size;
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -31,6 +31,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(index))
         .route("/api/status", get(status))
+        .route("/spacehound.crt", get(certificate))
         .route("/api/scan", post(scan))
         .route("/api/dir", get(dir))
         .route("/api/search", get(search))
@@ -179,6 +180,25 @@ async fn status(State(st): St) -> ApiResult {
         })
     })
     .await
+}
+
+/// The HTTPS certificate (PEM), to import it as trusted on another machine.
+async fn certificate(State(st): St) -> ApiResult {
+    let pem = st
+        .tls_cert
+        .clone()
+        .ok_or_else(|| ApiError::not_found("HTTPS non attivo"))?;
+    Ok((
+        [
+            (CONTENT_TYPE, "application/x-x509-ca-cert"),
+            (
+                CONTENT_DISPOSITION,
+                "attachment; filename=\"spacehound.crt\"",
+            ),
+        ],
+        pem,
+    )
+        .into_response())
 }
 
 async fn scan(State(st): St) -> ApiResult {

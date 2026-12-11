@@ -3,8 +3,8 @@
 
 use spacehound::env::RealUser;
 use spacehound::setup::{
-    access_urls, exec_path, resolve_root_dir, server_args, system_unit, user_unit, Autostart,
-    Expose, InstallConf, Lang, Mode, ROOT_BIN,
+    access_urls, exec_path, iface_choices, resolve_root_dir, server_args, system_unit, url_lines,
+    user_unit, uses_tls, Autostart, Expose, InstallConf, Lang, Mode, ROOT_BIN,
 };
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -311,13 +311,27 @@ fn access_urls_per_exposure() {
     };
     assert_eq!(
         access_urls(&c, "TOK", &ifs),
-        ["http://192.168.1.5:8798/?t=TOK"]
+        ["https://192.168.1.5:8798/?t=TOK"]
     );
     let c = InstallConf {
         port: 8798,
         ..conf(Expose::Iface("eth9".into()))
     };
-    assert_eq!(access_urls(&c, "TOK", &ifs), ["http://?:8798/?t=TOK"]);
+    assert_eq!(access_urls(&c, "TOK", &ifs), ["https://?:8798/?t=TOK"]);
+    // every IPv4 of the interface
+    let mut two = ifs.clone();
+    two.push(("eth1".to_string(), Ipv4Addr::new(192, 168, 1, 6)));
+    let c = InstallConf {
+        port: 8798,
+        ..conf(Expose::Iface("eth1".into()))
+    };
+    assert_eq!(
+        access_urls(&c, "TOK", &two),
+        [
+            "https://192.168.1.5:8798/?t=TOK",
+            "https://192.168.1.6:8798/?t=TOK"
+        ]
+    );
     let c = InstallConf {
         port: 8798,
         ..conf(Expose::All)
@@ -325,14 +339,52 @@ fn access_urls_per_exposure() {
     assert_eq!(
         access_urls(&c, "TOK", &ifs),
         [
-            "http://192.168.1.5:8798/?t=TOK",
-            "http://172.17.0.1:8798/?t=TOK"
+            "https://192.168.1.5:8798/?t=TOK",
+            "https://172.17.0.1:8798/?t=TOK"
         ]
     );
     assert_eq!(
         access_urls(&c, "TOK", &ifs[..1]),
+        // 0.0.0.0 is not loopback: the server still serves HTTPS
+        ["https://127.0.0.1:8798/?t=TOK"]
+    );
+}
+
+#[test]
+fn url_lines_add_the_fingerprint_with_https() {
+    let ifs = vec![
+        ("lo".to_string(), Ipv4Addr::LOCALHOST),
+        ("eth1".to_string(), Ipv4Addr::new(192, 168, 1, 5)),
+    ];
+    let c = InstallConf {
+        port: 8798,
+        ..conf(Expose::Iface("eth1".into()))
+    };
+    assert!(uses_tls(&c, &ifs));
+    assert_eq!(
+        url_lines(&c, "TOK", &ifs, Some("AA:BB")),
+        [
+            "https://192.168.1.5:8798/?t=TOK",
+            "Certificate SHA-256: AA:BB"
+        ]
+    );
+    assert_eq!(
+        url_lines(&c, "TOK", &ifs, None),
+        ["https://192.168.1.5:8798/?t=TOK"]
+    );
+    // loopback only: plain HTTP, no certificate
+    let lo = InstallConf {
+        port: 8798,
+        ..conf(Expose::Iface("lo".into()))
+    };
+    assert!(!uses_tls(&lo, &ifs));
+    assert_eq!(
+        url_lines(&lo, "TOK", &ifs, Some("AA:BB")),
         ["http://127.0.0.1:8798/?t=TOK"]
     );
+    let local = conf(Expose::Local);
+    assert!(!uses_tls(&local, &ifs));
+    assert!(uses_tls(&conf(Expose::All), &ifs));
 }
 
 #[test]
@@ -510,4 +562,24 @@ fn root_dir_is_stored_canonical() {
     assert_eq!(r("~/file"), None);
     assert_eq!(r("~/missing"), None);
     assert_eq!(r(""), None);
+}
+
+#[test]
+fn iface_picker_lists_each_interface_once() {
+    let l = vec![
+        ("lo".to_string(), Ipv4Addr::LOCALHOST),
+        ("eth1".to_string(), Ipv4Addr::new(192, 168, 126, 140)),
+        ("eth0".to_string(), Ipv4Addr::new(10, 0, 0, 2)),
+        ("eth1".to_string(), Ipv4Addr::new(192, 168, 126, 139)),
+    ];
+    assert_eq!(
+        iface_choices(&l),
+        [
+            (
+                "eth1".to_string(),
+                "eth1  192.168.126.140, 192.168.126.139".to_string()
+            ),
+            ("eth0".to_string(), "eth0  10.0.0.2".to_string()),
+        ]
+    );
 }

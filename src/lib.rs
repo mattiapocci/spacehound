@@ -8,4 +8,5 @@ pub mod scan;
 pub mod server;
 pub mod setup;
 pub mod suggest;
+pub mod tls;
 pub mod util;

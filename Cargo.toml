@@ -24,14 +24,23 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 form_urlencoded = "1"
 futures-util = { version = "0.3", default-features = false }
-nix = { version = "0.29", features = ["user", "fs", "dir", "process", "net", "resource", "signal"] }
+nix = { version = "0.29", features = ["user", "fs", "dir", "process", "net", "resource", "signal", "hostname"] }
 rand = "0.8"
 rayon = "1.12.0"
+# rcgen 0.14 and time 0.3.46+ require rustc 1.88, above our MSRV (1.85)
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+ring = "0.17.14"
 rusqlite = { version = "0.32", features = ["bundled"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring", "std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
+# exact pin, see rcgen above
+time = { version = "=0.3.45", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs", "signal"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 # exact pin: zip 7.4+ requires rustc 1.88, above our MSRV (1.85)
 zip = { version = "=7.3.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

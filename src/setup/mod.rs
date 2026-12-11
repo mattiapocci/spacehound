@@ -58,14 +58,22 @@ pub fn data_dir(home: &Path) -> PathBuf {
 }
 
 /// The access links for the configured exposure (port of `cur_host` / `show_url`):
-/// 127.0.0.1, the interface's IPv4 (`?` if it has none), or every non-loopback IPv4.
+/// 127.0.0.1, every IPv4 of the interface (`?` if it has none), or every non-loopback IPv4.
 pub fn access_urls(c: &InstallConf, token: &str, ifaces: &[(String, Ipv4Addr)]) -> Vec<String> {
+    let scheme = if uses_tls(c, ifaces) { "https" } else { "http" };
     let hosts: Vec<String> = match &c.expose {
         Expose::Local => vec!["127.0.0.1".into()],
-        Expose::Iface(name) => vec![ifaces
-            .iter()
-            .find(|(n, _)| n == name)
-            .map_or_else(|| "?".to_string(), |(_, ip)| ip.to_string())],
+        Expose::Iface(name) => {
+            let v: Vec<String> = crate::net::ipv4s_of(name, ifaces)
+                .iter()
+                .map(Ipv4Addr::to_string)
+                .collect();
+            if v.is_empty() {
+                vec!["?".into()]
+            } else {
+                v
+            }
+        }
         Expose::All => {
             let v: Vec<String> = ifaces
                 .iter()
@@ -81,7 +89,48 @@ pub fn access_urls(c: &InstallConf, token: &str, ifaces: &[(String, Ipv4Addr)]) 
     };
     hosts
         .into_iter()
-        .map(|h| format!("http://{h}:{}/?t={token}", c.port))
+        .map(|h| format!("{scheme}://{h}:{}/?t={token}", c.port))
+        .collect()
+}
+
+/// Whether the installed server (always `--tls auto`) serves HTTPS: unless it
+/// listens on loopback addresses only.
+pub fn uses_tls(c: &InstallConf, ifaces: &[(String, Ipv4Addr)]) -> bool {
+    match &c.expose {
+        Expose::Local => false,
+        Expose::All => true,
+        Expose::Iface(name) => {
+            let ips = crate::net::ipv4s_of(name, ifaces);
+            ips.is_empty() || ips.iter().any(|ip| !ip.is_loopback())
+        }
+    }
+}
+
+/// The access links, then the certificate fingerprint when HTTPS is used.
+pub fn url_lines(
+    c: &InstallConf,
+    token: &str,
+    ifaces: &[(String, Ipv4Addr)],
+    fingerprint: Option<&str>,
+) -> Vec<String> {
+    let mut v = access_urls(c, token, ifaces);
+    if let (true, Some(fp)) = (uses_tls(c, ifaces), fingerprint) {
+        v.push(format!("Certificate SHA-256: {fp}"));
+    }
+    v
+}
+
+/// The setup's interface picker: every interface but `lo` once, as
+/// (name, "name  ip1, ip2").
+pub fn iface_choices(ifaces: &[(String, Ipv4Addr)]) -> Vec<(String, String)> {
+    crate::net::group_ifaces(ifaces)
+        .into_iter()
+        .filter(|(n, _)| n != "lo")
+        .map(|(n, ips)| {
+            let ips: Vec<String> = ips.iter().map(Ipv4Addr::to_string).collect();
+            let label = format!("{n}  {}", ips.join(", "));
+            (n, label)
+        })
         .collect()
 }
 
@@ -119,7 +168,8 @@ pub fn resolve_root_dir(input: &str, home: &Path, cwd: &Path) -> Option<PathBuf>
     c.is_dir().then_some(c)
 }
 
-/// `spacehound url`: print the access link(s), one per line.
+/// `spacehound url`: print the access link(s), one per line, and the
+/// certificate fingerprint when HTTPS is used.
 pub fn print_urls(home: &Path) -> Result<()> {
     let c = load_conf_or_default(home)?;
     let data = data_dir(home);
@@ -129,8 +179,9 @@ pub fn print_urls(home: &Path) -> Result<()> {
             data.display()
         );
     };
-    for u in access_urls(&c, &token, &crate::net::list_ifaces()) {
-        println!("{u}");
+    let fp = crate::tls::stored_fingerprint(&data);
+    for l in url_lines(&c, &token, &crate::net::list_ifaces(), fp.as_deref()) {
+        println!("{l}");
     }
     Ok(())
 }

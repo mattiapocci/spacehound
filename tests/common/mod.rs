@@ -78,6 +78,7 @@ pub fn env_full(fill: fn(&Path), scan: bool, check_host: bool, cleanup: Cleanup)
         scanner,
         opener: spacehound::opener::Opener::with_program(vec!["true".into()]),
         cleanup,
+        tls_cert: None,
         check_host,
         allowed_hosts: HashSet::from(["127.0.0.1:8765".to_string(), "localhost:8765".to_string()]),
     });

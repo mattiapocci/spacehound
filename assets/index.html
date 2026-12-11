@@ -54,6 +54,7 @@ td.name .p{display:block;font-size:11px;color:var(--dim)}
 code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
 #selbar{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:2px solid var(--bad);padding:10px 16px;display:none;gap:12px;align-items:center;z-index:6}
 #toast{position:fixed;right:16px;bottom:70px;max-width:520px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;box-shadow:0 6px 24px #0006;display:none;z-index:7;white-space:pre-wrap;font-size:13px}
+footer{padding:0 16px 24px;margin-top:-56px;font-size:12px}footer a{color:var(--dim)}
 .empty{padding:30px;text-align:center;color:var(--dim)}
 @media (max-width:700px){.pct,.col-files,.col-mt{display:none}}
 #runres{position:fixed;inset:0;background:#0008;display:none;align-items:center;justify-content:center;z-index:8;padding:16px}
@@ -82,6 +83,7 @@ code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
   <a data-tab="suggest" data-i18n="tab_suggest">🧹 Suggestions</a>
 </nav>
 <main id="main"></main>
+<footer id="foot" hidden><a id="certdl" download="spacehound.crt" data-i18n="cert_dl" data-i18n-title="cert_dl_title">🔒 Download the HTTPS certificate</a></footer>
 <div id="selbar"><b id="selinfo"></b><button id="selclear" data-i18n="sel_clear">Clear selection</button><button class="danger" id="seldel" data-i18n="sel_delete">🗑 Delete selected</button></div>
 <div id="toast"></div>
 <div id="runres" role="dialog" aria-modal="true"><div class="box"><b id="runhead"></b><div class="muted" id="runnote" data-i18n="run_rescan">Sizes come from the index: Rescan for accurate values.</div><pre id="runout"></pre><button id="runclose" data-i18n="close">Close</button></div></div>
@@ -179,6 +181,8 @@ code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
   "run_busy": "Another cleanup command is running: wait for it to finish.",
   "run_unavailable": "This command cannot run here.",
   "close": "Close",
+  "cert_dl": "🔒 Download the HTTPS certificate",
+  "cert_dl_title": "Import it into Windows (Trusted Root Certification Authorities) or the browser to remove the certificate warning",
   "err": {
     "not_ready": "Index not ready yet: wait for the first scan to finish",
     "not_found": "Not found",
@@ -321,6 +325,8 @@ code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
   "run_busy": "Un altro comando di pulizia è in corso: attendi che finisca.",
   "run_unavailable": "Questo comando non può essere eseguito qui.",
   "close": "Chiudi",
+  "cert_dl": "🔒 Scarica il certificato HTTPS",
+  "cert_dl_title": "Importalo in Windows (Autorità di certificazione radice attendibili) o nel browser per togliere l'avviso sul certificato",
   "err": {
     "not_ready": "indice non ancora pronto: attendi la fine della prima scansione",
     "not_found": "non trovato",
@@ -451,6 +457,8 @@ function setLang(l){
   applyStatic(); paintStatus(); updSel(); render();
 }
 document.querySelectorAll('#lang [data-lang]').forEach(b=>b.onclick=()=>setLang(b.dataset.lang));
+// HTTPS (self-signed): offer the certificate, to trust it on this machine
+if(location.protocol==='https:'){ $('#certdl').href = '/spacehound.crt?t='+enc(T); $('#foot').hidden = false; }
 applyStatic();
 
 // ---------- status

@@ -1,7 +1,10 @@
 //! End-to-end tests of the server CLI: they spawn the built binary.
 
 use serde_json::Value;
-use spacehound::net::{iface_ipv4, is_vpn_iface, list_ifaces, wait_iface_ipv4};
+use spacehound::net::{
+    bind_all, group_ifaces, iface_ipv4, ipv4s_of, is_vpn_iface, list_ifaces, wait_iface_ipv4,
+    wait_iface_ipv4s,
+};
 use spacehound::util::abspath;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -111,7 +114,11 @@ impl Server {
                 break;
             }
         }
-        let rest = s.url.strip_prefix("http://").unwrap();
+        let rest = s
+            .url
+            .strip_prefix("http://")
+            .or_else(|| s.url.strip_prefix("https://"))
+            .unwrap();
         let (hostport, q) = rest.split_once("/?t=").unwrap();
         let (h, p) = hostport.rsplit_once(':').unwrap();
         s.host = h.to_string();
@@ -155,6 +162,54 @@ impl Server {
     fn wait_scanned(&self, root: &str) -> Value {
         self.wait_status(|s| s["meta"]["root"] == root && s["scan"]["running"] == false)
     }
+}
+
+/// Raw response of a plain HTTP/1.1 GET.
+fn http_raw(host: &str, port: u16, path: &str) -> String {
+    let mut c = TcpStream::connect((host, port)).unwrap();
+    c.set_read_timeout(Some(WAIT)).unwrap();
+    write!(
+        c,
+        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut raw = Vec::new();
+    let _ = c.read_to_end(&mut raw);
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+/// HTTPS GET trusting only `cert_pem` (the server's self-signed certificate):
+/// (status, headers, body).
+fn https_get(host: &str, port: u16, path: &str, cert_pem: &[u8]) -> (u16, String, Vec<u8>) {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, ServerName};
+    let mut roots = rustls::RootCertStore::empty();
+    for c in CertificateDer::pem_slice_iter(cert_pem) {
+        roots.add(c.unwrap()).unwrap();
+    }
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = ServerName::try_from(host.to_string()).unwrap();
+    let conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name).unwrap();
+    let sock = TcpStream::connect((host, port)).unwrap();
+    sock.set_read_timeout(Some(WAIT)).unwrap();
+    let mut tls = rustls::StreamOwned::new(conn, sock);
+    write!(
+        tls,
+        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut raw = Vec::new();
+    let _ = tls.read_to_end(&mut raw);
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let code = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (code, head, raw[split + 4..].to_vec())
 }
 
 /// Plain HTTP/1.1 GET to `host:port` (the name is resolved, and sent as `Host`).
@@ -202,6 +257,7 @@ fn help_lists_flags() {
         "--rescan",
         "--new-token",
         "--file-manager <CMD>",
+        "--tls <TLS>",
         "--version",
     ] {
         assert!(h.contains(f), "missing {f} in:\n{h}");
@@ -243,17 +299,40 @@ fn localhost_host_is_allowed() {
 
 const WARN_ANY: &str =
     "WARNING: listening on 0.0.0.0 (plain HTTP). Anyone with the token can delete files.";
+const WARN_ANY_TLS: &str = "WARNING: listening on 0.0.0.0 (HTTPS, self-signed certificate). Anyone with the token can delete files.";
 
 #[test]
 fn non_local_host_warns() {
     let root = TempDir::new().unwrap();
     let data = TempDir::new().unwrap();
-    let srv = start(&data, &root, &["--host", "0.0.0.0"]);
+    let srv = start(&data, &root, &["--host", "0.0.0.0", "--tls", "off"]);
     assert!(srv.url.starts_with("http://127.0.0.1:"), "{}", srv.url);
     let more = srv.more_lines();
     assert!(more.iter().any(|l| l == WARN_ANY), "{more:?}");
     // host check is off: any Host header is fine
     srv.status();
+}
+
+#[test]
+fn non_local_host_defaults_to_https() {
+    let root = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let srv = start(&data, &root, &["--host", "0.0.0.0"]);
+    assert!(srv.url.starts_with("https://127.0.0.1:"), "{}", srv.url);
+    let more = srv.more_lines();
+    assert!(more.iter().any(|l| l == WARN_ANY_TLS), "{more:?}");
+    assert!(
+        more.iter().any(|l| l.starts_with("Certificate SHA-256: ")),
+        "{more:?}"
+    );
+    let pem = std::fs::read(data.path().join("tls-cert.pem")).unwrap();
+    let (code, _, _) = https_get(
+        "127.0.0.1",
+        srv.port,
+        &format!("/api/status?t={}", srv.token),
+        &pem,
+    );
+    assert_eq!(code, 200);
 }
 
 #[test]
@@ -351,10 +430,18 @@ fn unreadable_index_is_replaced() {
 
 #[test]
 fn sigterm_exits_cleanly() {
+    for tls in ["off", "on"] {
+        sigterm_exits_cleanly_with(tls);
+    }
+}
+
+fn sigterm_exits_cleanly_with(tls: &str) {
     let a = TempDir::new().unwrap();
     let data = TempDir::new().unwrap();
-    let mut srv = start(&data, &a, &[]);
-    srv.wait_scanned(s(a.path()));
+    let mut srv = start(&data, &a, &["--tls", tls]);
+    if tls == "off" {
+        srv.wait_scanned(s(a.path()));
+    }
     let pid = nix::unistd::Pid::from_raw(srv.child.id() as i32);
     nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
     let deadline = Instant::now() + WAIT;
@@ -445,4 +532,148 @@ fn localhost_binds_ipv4() {
     let mut raw = String::new();
     c.read_to_string(&mut raw).unwrap();
     assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
+}
+
+fn v4(s: &str) -> Ipv4Addr {
+    s.parse().unwrap()
+}
+
+#[test]
+fn iface_multi_address_resolution() {
+    let l = vec![
+        ("lo".to_string(), v4("127.0.0.1")),
+        ("eth1".to_string(), v4("192.168.126.140")),
+        ("eth0".to_string(), v4("10.0.0.2")),
+        ("eth1".to_string(), v4("192.168.126.139")),
+        ("eth1".to_string(), v4("192.168.126.140")),
+    ];
+    assert_eq!(
+        ipv4s_of("eth1", &l),
+        [v4("192.168.126.140"), v4("192.168.126.139")]
+    );
+    assert!(ipv4s_of("eth9", &l).is_empty());
+    assert_eq!(
+        group_ifaces(&l),
+        [
+            ("lo".to_string(), vec![v4("127.0.0.1")]),
+            (
+                "eth1".to_string(),
+                vec![v4("192.168.126.140"), v4("192.168.126.139")]
+            ),
+            ("eth0".to_string(), vec![v4("10.0.0.2")]),
+        ]
+    );
+    assert_eq!(
+        wait_iface_ipv4s("lo", Duration::ZERO).unwrap()[0],
+        Ipv4Addr::LOCALHOST
+    );
+    let e = wait_iface_ipv4s("nosuchif0", Duration::ZERO).unwrap_err();
+    assert_eq!(e.to_string(), "interface nosuchif0: no IPv4 address");
+}
+
+#[test]
+fn bind_all_shares_the_first_port() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let ips = ["127.0.0.1".parse().unwrap(), "127.0.0.2".parse().unwrap()];
+        let ls = bind_all(&ips, 0).await.unwrap();
+        assert_eq!(ls.len(), 2);
+        let a = ls[0].local_addr().unwrap();
+        let b = ls[1].local_addr().unwrap();
+        assert_ne!(a.port(), 0);
+        assert_eq!(a.port(), b.port());
+        assert_eq!(a.ip(), ips[0]);
+        assert_eq!(b.ip(), ips[1]);
+    });
+}
+
+#[test]
+fn tls_on_serves_https_with_its_certificate() {
+    let root = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let srv = start(&data, &root, &["--tls", "on"]);
+    assert!(srv.url.starts_with("https://127.0.0.1:"), "{}", srv.url);
+    let pem = std::fs::read(data.path().join("tls-cert.pem")).unwrap();
+    let fp = spacehound::tls::stored_fingerprint(data.path()).unwrap();
+    let lines = srv.more_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == &format!("Certificate SHA-256: {fp}")),
+        "{lines:?}"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    let key_mode = std::fs::metadata(data.path().join("tls-key.pem"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(key_mode & 0o777, 0o600);
+    let (code, _, body) = https_get(
+        "127.0.0.1",
+        srv.port,
+        &format!("/api/status?t={}", srv.token),
+        &pem,
+    );
+    assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+    // the certificate: behind the token like everything else
+    let (code, _, _) = https_get("127.0.0.1", srv.port, "/spacehound.crt", &pem);
+    assert_eq!(code, 403);
+    let (code, head, body) = https_get(
+        "127.0.0.1",
+        srv.port,
+        &format!("/spacehound.crt?t={}", srv.token),
+        &pem,
+    );
+    assert_eq!(code, 200);
+    assert_eq!(body, pem);
+    let head = head.to_ascii_lowercase();
+    assert!(
+        head.contains("content-type: application/x-x509-ca-cert"),
+        "{head}"
+    );
+    assert!(head.contains("filename=\"spacehound.crt\""), "{head}");
+    // plain HTTP on the TLS port: redirected to https on the same address
+    let raw = http_raw("127.0.0.1", srv.port, "/?t=abc");
+    assert!(raw.starts_with("HTTP/1.1 301"), "{raw}");
+    assert!(
+        raw.contains(&format!(
+            "Location: https://127.0.0.1:{}/?t=abc\r\n",
+            srv.port
+        )),
+        "{raw}"
+    );
+    // restart: the same certificate is reused
+    drop(srv);
+    let srv = start(&data, &root, &["--tls", "on"]);
+    assert_eq!(
+        std::fs::read(data.path().join("tls-cert.pem")).unwrap(),
+        pem
+    );
+    assert_eq!(
+        https_get(
+            "127.0.0.1",
+            srv.port,
+            &format!("/api/status?t={}", srv.token),
+            &pem
+        )
+        .0,
+        200
+    );
+}
+
+#[test]
+fn tls_auto_is_plain_http_on_loopback() {
+    let root = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let srv = start(&data, &root, &[]);
+    assert!(srv.url.starts_with("http://127.0.0.1:"), "{}", srv.url);
+    assert!(!data.path().join("tls-cert.pem").exists());
+    let (code, body) = srv.get(&format!("/spacehound.crt?t={}", srv.token));
+    assert_eq!(code, 404, "{body}");
+    assert_eq!(srv.get("/spacehound.crt").0, 403);
+    let off = start(&data, &root, &["--tls", "off"]);
+    assert!(off.url.starts_with("http://"), "{}", off.url);
 }
