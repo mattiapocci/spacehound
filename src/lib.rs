@@ -1,3 +1,4 @@
+pub mod cleanup;
 pub mod delete;
 pub mod env;
 pub mod index;

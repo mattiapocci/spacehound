@@ -4,6 +4,7 @@
 use axum::body::Body;
 use axum::http::Request;
 use axum::Router;
+use spacehound::cleanup::Cleanup;
 use spacehound::env::{real_user, Paths, RealUser};
 use spacehound::scan::Scanner;
 use spacehound::server::{router, AppState};
@@ -52,6 +53,11 @@ pub fn small_tree(r: &Path) {
 }
 
 pub fn env_with(fill: fn(&Path), scan: bool, check_host: bool) -> Env {
+    env_full(fill, scan, check_host, Cleanup::default())
+}
+
+/// Like `env_with`, with a custom cleanup-action table.
+pub fn env_full(fill: fn(&Path), scan: bool, check_host: bool, cleanup: Cleanup) -> Env {
     let root = TempDir::new().unwrap();
     let data = TempDir::new().unwrap();
     fill(root.path());
@@ -71,6 +77,7 @@ pub fn env_with(fill: fn(&Path), scan: bool, check_host: bool) -> Env {
         paths,
         scanner,
         opener: spacehound::opener::Opener::with_program(vec!["true".into()]),
+        cleanup,
         check_host,
         allowed_hosts: HashSet::from(["127.0.0.1:8765".to_string(), "localhost:8765".to_string()]),
     });

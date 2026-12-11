@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use spacehound::cleanup::Cleanup;
 use spacehound::env::{load_or_create_token, paths, real_user, Paths};
 use spacehound::opener::Opener;
 use spacehound::scan::Scanner;
@@ -308,6 +309,7 @@ fn serve(a: ServeArgs) -> Result<()> {
             paths,
             scanner,
             opener: Opener::detect(a.file_manager),
+            cleanup: Cleanup::default(),
             check_host,
             allowed_hosts,
         });

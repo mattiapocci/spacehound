@@ -3,6 +3,7 @@
 mod api;
 mod download;
 
+use crate::cleanup::Cleanup;
 use crate::env::{Paths, RealUser};
 use crate::index::NotReady;
 use crate::opener::Opener;
@@ -26,6 +27,7 @@ pub struct AppState {
     pub paths: Paths,
     pub scanner: Arc<Scanner>,
     pub opener: Opener,
+    pub cleanup: Cleanup,
     pub check_host: bool,
     pub allowed_hosts: HashSet<String>,
 }

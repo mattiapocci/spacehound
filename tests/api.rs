@@ -13,7 +13,8 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 mod common;
-use common::{enc, env, env_with, get, small_tree, TOKEN};
+use common::{enc, env, env_full, env_with, get, small_tree, TOKEN};
+use spacehound::cleanup::{allowlist, user_path, Action, Cleanup, RunAs, OUTPUT_MAX};
 
 /// 100 dirs x 100 files: big enough for a scan to take a while.
 fn large_tree(r: &Path) {
@@ -306,7 +307,9 @@ async fn suggest_has_key_and_only_existing_paths() {
     for it in r {
         assert_eq!(
             keys(it),
-            set(&["path", "label", "hint", "size", "nfiles", "err", "kind", "name", "key"])
+            set(&[
+                "path", "label", "hint", "size", "nfiles", "err", "kind", "name", "key", "action"
+            ])
         );
         let p = it["path"].as_str().unwrap();
         assert!(fs::symlink_metadata(p).is_ok(), "{p}");
@@ -475,4 +478,177 @@ async fn unknown_route_404() {
             serde_json::json!({"error": "not found", "code": "not_found"})
         );
     }
+}
+
+// ---------------------------------------------------------------- cleanup actions
+
+/// small_tree plus the Go build cache and fake commands in `<home>/.local/bin`.
+fn action_tree(r: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    small_tree(r);
+    fs::create_dir_all(r.join(".cache/go-build")).unwrap();
+    let bin = r.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, body) in [
+        ("sh-fake-ok", "echo cleaned \"$HOME\" \"$PWD\" \"$1\"; echo warn >&2; rm -f \"$HOME/.cache/c.bin\""),
+        ("sh-fake-fail", "echo nope; exit 2"),
+        ("sh-fake-slow", "sleep 30"),
+        ("sh-fake-loud", "i=0; while [ $i -lt 2000 ]; do echo line-$i-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy; i=$((i+1)); done"),
+    ] {
+        let p = bin.join(name);
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn fake(key: &str, program: &str, args: &[&str]) -> Action {
+    Action {
+        key: key.into(),
+        programs: vec![program.into()],
+        args: args.iter().map(|s| s.to_string()).collect(),
+        run_as: RunAs::User,
+    }
+}
+
+fn fake_env(timeout: Duration) -> common::Env {
+    let table = vec![
+        fake("cache", "sh-fake-ok", &["arg1"]),
+        fake("downloads", "sh-fake-fail", &[]),
+        fake("tmp", "sh-fake-slow", &[]),
+        fake("var_tmp", "sh-fake-loud", &[]),
+        fake("crash", "sh-fake-missing", &[]),
+    ];
+    env_full(action_tree, true, false, Cleanup::with(table, timeout))
+}
+
+fn run(key: &str) -> Request<Body> {
+    post("/api/suggest/run", &format!(r#"{{"key":"{key}"}}"#))
+}
+
+#[tokio::test]
+async fn suggest_items_carry_their_action() {
+    let e = env_with(action_tree, true, false);
+    let (s, v) = call_json(&e.app, get("/api/suggest")).await;
+    assert_eq!(s, StatusCode::OK);
+    let r = v["results"].as_array().unwrap();
+    let item = |k: &str| r.iter().find(|x| x["key"] == k).cloned();
+    assert_eq!(item("cache").unwrap()["action"], Value::Null);
+    assert_eq!(item("downloads").unwrap()["action"], Value::Null);
+    let go = item("go_build").unwrap()["action"].clone();
+    assert_eq!(keys(&go), set(&["cmd", "as", "runnable"]));
+    assert_eq!(go["cmd"], "go clean -cache");
+    assert_eq!(go["as"], "user");
+    let has_go = std::env::split_paths(&user_path(e.root.path()))
+        .any(|d| spacehound::cleanup::is_executable(&d.join("go")));
+    assert_eq!(go["runnable"], has_go);
+    if let Some(apt) = item("apt_archives") {
+        assert_eq!(apt["action"]["as"], "root");
+        assert_eq!(apt["action"]["cmd"], "apt-get clean");
+        assert_eq!(apt["action"]["runnable"], nix::unistd::geteuid().is_root());
+    }
+    assert_eq!(allowlist().len(), 7);
+}
+
+#[tokio::test]
+async fn suggest_run_unknown_or_unrunnable_is_404() {
+    let e = fake_env(Duration::from_secs(10));
+    for body in [
+        r#"{"key":"nope"}"#,
+        r#"{"key":"docker"}"#,
+        "{}",
+        r#"{"key":5}"#,
+    ] {
+        let (s, v) = call_json(&e.app, post("/api/suggest/run", body)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(v["code"], "not_found");
+    }
+    let (s, v) = call_json(&e.app, run("crash")).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(v["code"], "not_found");
+    assert_eq!(v["error"], "comando non installato");
+    // the real allowlist: a root action in user mode
+    if !nix::unistd::geteuid().is_root() {
+        let e = env_with(action_tree, true, false);
+        let (s, v) = call_json(&e.app, run("journal")).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(v["error"], "richiede root: avvia spacehound con sudo");
+    }
+}
+
+#[tokio::test]
+async fn suggest_run_runs_the_fixed_argv() {
+    let e = fake_env(Duration::from_secs(10));
+    let (s, v) = call_json(&e.app, run("cache")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        keys(&v),
+        set(&["ok", "exit", "output", "freed", "timed_out"])
+    );
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["exit"], 0);
+    assert_eq!(v["timed_out"], false);
+    let r = e.root_str();
+    assert_eq!(v["output"], format!("cleaned {r} {r} arg1\nwarn\n"));
+    assert!(v["freed"].as_u64().is_some());
+    assert!(!e.root.path().join(".cache/c.bin").exists());
+    let (s, v) = call_json(&e.app, run("downloads")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (v["ok"].clone(), v["exit"].clone()),
+        (Value::Bool(false), 2.into())
+    );
+    assert_eq!(v["output"], "nope\n");
+}
+
+#[tokio::test]
+async fn suggest_run_timeout() {
+    let e = fake_env(Duration::from_millis(300));
+    let t0 = std::time::Instant::now();
+    let (s, v) = call_json(&e.app, run("tmp")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["timed_out"], true);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["exit"], Value::Null);
+    assert!(t0.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn suggest_run_truncates_output() {
+    let e = fake_env(Duration::from_secs(30));
+    let (_, v) = call_json(&e.app, run("var_tmp")).await;
+    let out = v["output"].as_str().unwrap();
+    assert_eq!(out.len(), OUTPUT_MAX);
+    assert!(out.ends_with("line-1999-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn suggest_run_one_at_a_time() {
+    let e = fake_env(Duration::from_secs(3));
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        call_json(&e.app, run("downloads")).await
+    };
+    let ((s1, v1), (s, v)) = tokio::join!(call_json(&e.app, run("tmp")), second);
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(v["code"], "not_ready");
+    assert_eq!(s1, StatusCode::OK);
+    assert_eq!(v1["timed_out"], true);
+    // free again
+    let (s, _) = call_json(&e.app, run("downloads")).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn suggest_run_needs_token_header() {
+    let e = fake_env(Duration::from_secs(10));
+    for uri in ["/api/suggest/run", &format!("/api/suggest/run?t={TOKEN}")] {
+        let req = Request::post(uri)
+            .header("Host", "127.0.0.1:8765")
+            .body(Body::from(r#"{"key":"cache"}"#))
+            .unwrap();
+        let (s, _, _, body) = call(&e.app, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(body, TOKEN_MSG.as_bytes());
+    }
+    assert!(e.root.path().join(".cache/c.bin").exists());
 }

@@ -56,6 +56,12 @@ code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
 #toast{position:fixed;right:16px;bottom:70px;max-width:520px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;box-shadow:0 6px 24px #0006;display:none;z-index:7;white-space:pre-wrap;font-size:13px}
 .empty{padding:30px;text-align:center;color:var(--dim)}
 @media (max-width:700px){.pct,.col-files,.col-mt{display:none}}
+#runres{position:fixed;inset:0;background:#0008;display:none;align-items:center;justify-content:center;z-index:8;padding:16px}
+#runres .box{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;max-width:820px;width:100%;max-height:90vh;display:flex;flex-direction:column;gap:8px}
+#runres pre{margin:0;overflow:auto;background:var(--panel2);border-radius:6px;padding:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;flex:1;min-height:60px}
+#runres button{align-self:flex-end}
+.run{margin-left:6px;padding:1px 7px;font-size:12px}
+.run:disabled{opacity:.45;cursor:not-allowed}
 .lang{display:flex;align-items:center;gap:2px;font-size:12px;color:var(--dim)}
 .lang button{padding:2px 6px;font-size:12px;background:none;border-color:transparent;color:var(--dim)}
 .lang button[aria-pressed=true]{color:var(--fg);background:var(--panel2);border-color:var(--line)}
@@ -78,6 +84,7 @@ code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
 <main id="main"></main>
 <div id="selbar"><b id="selinfo"></b><button id="selclear" data-i18n="sel_clear">Clear selection</button><button class="danger" id="seldel" data-i18n="sel_delete">🗑 Delete selected</button></div>
 <div id="toast"></div>
+<div id="runres" role="dialog" aria-modal="true"><div class="box"><b id="runhead"></b><div class="muted" id="runnote" data-i18n="run_rescan">Sizes come from the index: Rescan for accurate values.</div><pre id="runout"></pre><button id="runclose" data-i18n="close">Close</button></div></div>
 <script type="application/json" id="i18n">{
 "en": {
   "lang_label": "Language",
@@ -148,7 +155,7 @@ code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
   "top_info": {"one": "{n} file · total {size}", "other": "{n} files · total {size}"},
   "ext_intro": "Space by extension (from the scan). Click one to see its files.",
   "no_ext": "(no extension)",
-  "sugg_intro": "Typical places where space piles up. Sizes come from the index; run the suggested commands yourself in a terminal.",
+  "sugg_intro": "Typical places where space piles up. Sizes come from the index. ▶ runs the cleanup command for you (only commands that clear caches rebuilt when needed); the others go in a terminal.",
   "sugg_unreadable": "⚠{n} unreadable",
   "na": "n/a",
   "del_confirm": "DELETE PERMANENTLY (no trash)?\n\n{list}\n\nTotal: {size}",
@@ -158,6 +165,20 @@ code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
   "del_errors": {"one": "❌ {n} error:", "other": "❌ {n} errors:"},
   "del_scanning": "(scan in progress: the new index may still include these items)",
   "opened": "📂 File manager: {path}",
+  "run_title": "Run this command now",
+  "run_needs_root": "Needs root: start spacehound with sudo to run it from here",
+  "run_not_installed": "Command not installed on this machine",
+  "run_confirm": "Run this command now?\n\n{cmd}\n\nas {who}\n\nIt only clears a cache that is rebuilt when needed.",
+  "run_as_user": "user {user}",
+  "run_as_root": "root",
+  "running": "⏳ Running: {cmd}…",
+  "run_ok": "✅ {cmd}: done · freed {size}",
+  "run_fail": "❌ {cmd}: failed (exit {exit})",
+  "run_timeout": "❌ {cmd}: stopped after 10 minutes",
+  "run_rescan": "Sizes come from the index: Rescan for accurate values.",
+  "run_busy": "Another cleanup command is running: wait for it to finish.",
+  "run_unavailable": "This command cannot run here.",
+  "close": "Close",
   "err": {
     "not_ready": "Index not ready yet: wait for the first scan to finish",
     "not_found": "Not found",
@@ -276,7 +297,7 @@ code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
   "top_info": {"one": "{n} file · totale {size}", "other": "{n} file · totale {size}"},
   "ext_intro": "Spazio per estensione (valori della scansione). Clic per vedere i file.",
   "no_ext": "(senza estensione)",
-  "sugg_intro": "Posti tipici dove si accumula spazio. Dimensioni dall'indice; i comandi suggeriti vanno lanciati a mano nel terminale.",
+  "sugg_intro": "Posti tipici dove si accumula spazio. Dimensioni dall'indice. ▶ esegue per te il comando di pulizia (solo comandi che svuotano cache che si ricreano); gli altri vanno lanciati nel terminale.",
   "sugg_unreadable": "⚠{n} non leggibili",
   "na": "n/d",
   "del_confirm": "ELIMINARE DEFINITIVAMENTE (niente cestino)?\n\n{list}\n\nTotale: {size}",
@@ -286,6 +307,20 @@ code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
   "del_errors": {"one": "❌ {n} errore:", "other": "❌ {n} errori:"},
   "del_scanning": "(scansione in corso: l'indice nuovo potrebbe includere ancora questi elementi)",
   "opened": "📂 File manager: {path}",
+  "run_title": "Esegui ora questo comando",
+  "run_needs_root": "Richiede root: avvia spacehound con sudo per eseguirlo da qui",
+  "run_not_installed": "Comando non installato su questa macchina",
+  "run_confirm": "Eseguire ora questo comando?\n\n{cmd}\n\ncome {who}\n\nSvuota solo una cache che si ricrea quando serve.",
+  "run_as_user": "utente {user}",
+  "run_as_root": "root",
+  "running": "⏳ In esecuzione: {cmd}…",
+  "run_ok": "✅ {cmd}: fatto · liberati {size}",
+  "run_fail": "❌ {cmd}: non riuscito (exit {exit})",
+  "run_timeout": "❌ {cmd}: interrotto dopo 10 minuti",
+  "run_rescan": "Le dimensioni vengono dall'indice: Riscansiona per valori esatti.",
+  "run_busy": "Un altro comando di pulizia è in corso: attendi che finisca.",
+  "run_unavailable": "Questo comando non può essere eseguito qui.",
+  "close": "Chiudi",
   "err": {
     "not_ready": "indice non ancora pronto: attendi la fine della prima scansione",
     "not_found": "non trovato",
@@ -569,12 +604,34 @@ async function viewExt(){
 }
 // Suggestion label/hint in the UI language, the API's text as fallback.
 const sugg = (x, f) => { const s = I18N[LANG].sugg[x.key]; return s && s[f] ? s[f] : x[f]; };
+// ▶ next to the command: enabled when the server can run it, else disabled with the reason.
+function runBtn(x, id){
+  const a = x.action; if(!a) return '';
+  if(a.runnable) return `<button class="run" data-act="run" data-id="${id}" title="${esc(t('run_title')+': '+a.cmd)}">▶</button>`;
+  const why = a.as==='root' && !(ST && ST.is_root) ? t('run_needs_root') : t('run_not_installed');
+  return `<span title="${esc(why)}"><button class="run" disabled aria-label="${esc(why)}">▶</button></span>`;
+}
+async function runAction(x){
+  const a = x.action; if(!a || !a.runnable) return;
+  const who = a.as==='root' ? t('run_as_root') : t('run_as_user',{user:ST?ST.user:''});
+  if(!confirm(t('run_confirm',{cmd:a.cmd, who}))) return;
+  toast(t('running',{cmd:a.cmd}), 15*60000);
+  let r;
+  try{ r = await api('/api/suggest/run',{method:'POST', body:JSON.stringify({key:x.key})}); }
+  catch(e){ toast('❌ '+(e.code==='not_ready' ? t('run_busy') : e.code==='not_found' ? t('run_unavailable') : e.message), 15000); return; }
+  $('#toast').style.display = 'none';
+  $('#runhead').textContent = r.timed_out ? t('run_timeout',{cmd:a.cmd}) : r.ok ? t('run_ok',{cmd:a.cmd, size:fmt(r.freed)}) : t('run_fail',{cmd:a.cmd, exit:r.exit==null?'—':r.exit});
+  $('#runout').textContent = r.output;
+  $('#runres').style.display = 'flex';
+  status(); if(tab==='suggest') render();
+}
+$('#runclose').onclick = ()=>{ $('#runres').style.display = 'none'; };
 async function viewSuggest(){
   const m = $('#main');
   try{
     const r = await api('/api/suggest');
     m.innerHTML = `<p class="muted">${esc(t('sugg_intro'))}</p><table><thead><tr><th></th><th>${esc(t('col_path'))}</th><th style="text-align:right">${esc(t('col_size'))}</th><th>${esc(t('col_howto'))}</th><th>${esc(t('col_actions'))}</th></tr></thead><tbody>${
-      r.results.map(x=>{ const id=reg(x), hint=sugg(x,'hint'); return `<tr><td><input type="checkbox" data-sel="${id}" ${SEL.has(x.path)?'checked':''}></td><td class="name"><a class="d" data-act="nav" data-id="${id}">${esc(sugg(x,'label'))}</a><span class="p">${esc(x.path)}</span>${x.err?` <span class="warn">${esc(t('sugg_unreadable',{n:nf(x.err)}))}</span>`:''}</td><td class="n"><b>${x.size==null?`<span class="muted">${esc(t('na'))}</span>`:fmt(x.size)}</b></td><td>${hint?`<code>${esc(hint)}</code>`:''}</td><td class="acts"><button data-act="open" data-id="${id}" title="${esc(t('open_title'))}">📂</button><a href="/dl/zip?path=${enc(x.path)}&t=${enc(T)}" download>${esc(t('zip'))}</a><button class="del" data-act="del" data-id="${id}" title="${esc(t('delete_title'))}">🗑</button></td></tr>`;}).join('')}</tbody></table>`;
+      r.results.map(x=>{ const id=reg(x), hint=sugg(x,'hint'); return `<tr><td><input type="checkbox" data-sel="${id}" ${SEL.has(x.path)?'checked':''}></td><td class="name"><a class="d" data-act="nav" data-id="${id}">${esc(sugg(x,'label'))}</a><span class="p">${esc(x.path)}</span>${x.err?` <span class="warn">${esc(t('sugg_unreadable',{n:nf(x.err)}))}</span>`:''}</td><td class="n"><b>${x.size==null?`<span class="muted">${esc(t('na'))}</span>`:fmt(x.size)}</b></td><td>${hint?`<code>${esc(hint)}</code>`:''}${runBtn(x,id)}</td><td class="acts"><button data-act="open" data-id="${id}" title="${esc(t('open_title'))}">📂</button><a href="/dl/zip?path=${enc(x.path)}&t=${enc(T)}" download>${esc(t('zip'))}</a><button class="del" data-act="del" data-id="${id}" title="${esc(t('delete_title'))}">🗑</button></td></tr>`;}).join('')}</tbody></table>`;
   }catch(e){ m.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 function render(){
@@ -623,6 +680,7 @@ document.addEventListener('click', async e=>{
   else if(act==='up') explore(cwd.replace(/\/[^/]*$/,'')||'/');
   else if(act==='open' && r){ try{ const x = await api('/api/open',{method:'POST', body:JSON.stringify({path:r.path})}); toast(t('opened',{path:x.opened}), 2500);}catch(err){ toast('❌ '+err.message); } }
   else if(act==='del' && r) del([r]);
+  else if(act==='run' && r) runAction(r);
   else if(act==='topHere'){ viewTop.under = true; go('top'); }
   else if(act==='ext'){ viewSearch.state = {q:'ext:'+(el.dataset.ext||'""'), kind:'file', min:'', sort:'size', under:false}; go('search'); }
 });

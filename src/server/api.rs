@@ -1,6 +1,7 @@
 //! JSON API handlers (port of the `h_*` functions) and the HTML page.
 
 use super::{blocking, json, parse_qs, ApiError, AppState};
+use crate::cleanup::{execute, is_executable, live_probe, ActionInfo};
 use crate::delete::{delete_paths, DeleteCtx};
 use crate::index::{Index, SearchQuery};
 use crate::scan::ScanStatus;
@@ -36,6 +37,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/api/top", get(top))
         .route("/api/ext", get(ext))
         .route("/api/suggest", get(suggest))
+        .route("/api/suggest/run", post(suggest_run))
         .route("/api/delete", post(delete))
         .route("/api/open", post(open))
 }
@@ -263,11 +265,14 @@ struct SuggestItem {
     kind: u8,
     name: String,
     key: &'static str,
+    action: Option<ActionInfo>,
 }
 
 async fn suggest(State(st): St) -> ApiResult {
     blocking(move || {
         let ix = Index::open(&st.paths)?;
+        let env: Vec<_> = std::env::vars_os().collect();
+        let probe = live_probe(&st.user, &env, &is_executable);
         let mut out = Vec::new();
         for s in suggestions(&st.user.home) {
             let path = s.path.to_string_lossy().into_owned();
@@ -284,11 +289,63 @@ async fn suggest(State(st): St) -> ApiResult {
                 err: e.as_ref().map_or(0, |e| e.err),
                 kind: e.as_ref().map_or(1, |e| e.kind),
                 key: s.key,
+                action: st.cleanup.get(s.key).map(|a| a.info(&st.user, &probe)),
                 path,
             });
         }
         out.sort_by_key(|x| std::cmp::Reverse(x.size.unwrap_or(0)));
         ok(&json_value!({ "results": out }))
+    })
+    .await
+}
+
+/// Free bytes of the filesystem holding `p` (its nearest existing ancestor).
+fn free_bytes(p: &Path) -> Option<u64> {
+    let dir = p.ancestors().find(|a| a.exists())?;
+    let s = nix::sys::statvfs::statvfs(dir).ok()?;
+    Some((s.blocks_available() as u64).saturating_mul(s.fragment_size() as u64))
+}
+
+/// Run the allowlisted cleanup command of a suggestion (`{"key": ...}`).
+async fn suggest_run(State(st): St, body: Bytes) -> ApiResult {
+    let b = body_object(&body)?;
+    let key = b.get("key").and_then(Value::as_str).unwrap_or("");
+    let action = st
+        .cleanup
+        .get(key)
+        .ok_or_else(|| ApiError::not_found("nessuna azione per questo suggerimento"))?
+        .clone();
+    let env: Vec<_> = std::env::vars_os().collect();
+    let (plan, _) = action
+        .plan(&st.user, &live_probe(&st.user, &env, &is_executable))
+        .map_err(|e| ApiError::not_found(e.message()))?;
+    let busy = st.cleanup.try_begin().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "not_ready",
+            "un'altra azione di pulizia è in corso",
+        )
+    })?;
+    let path = suggestions(&st.user.home)
+        .into_iter()
+        .find(|s| s.key == key)
+        .map_or_else(|| st.user.home.clone(), |s| s.path);
+    let timeout = st.cleanup.timeout;
+    blocking(move || {
+        let _busy = busy;
+        let before = free_bytes(&path);
+        let r = execute(&plan, timeout).map_err(|e| ApiError::internal(e.to_string()))?;
+        let freed = match (before, free_bytes(&path)) {
+            (Some(b), Some(a)) => a.saturating_sub(b),
+            _ => 0,
+        };
+        ok(&json_value!({
+            "ok": r.exit == Some(0),
+            "exit": r.exit,
+            "output": r.output,
+            "freed": freed,
+            "timed_out": r.timed_out,
+        }))
     })
     .await
 }
