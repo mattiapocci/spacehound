@@ -1,5 +1,9 @@
-//! Built-in HTTPS: a self-signed certificate kept in the data directory and a
-//! TLS listener for `axum::serve`.
+//! Built-in HTTPS: a local CA and a server certificate signed by it, kept in
+//! the data directory, and a TLS listener for `axum::serve`.
+//!
+//! The CA is made once and stays the same (the user imports it as trusted and
+//! checks its fingerprint); the server certificate is re-issued silently
+//! whenever it does not cover the listen addresses or nears its expiry.
 //!
 //! Browsers only expose some APIs (the "save as" file picker used by
 //! "zip to…") in a secure context: plain HTTP on a LAN address is not one.
@@ -23,10 +27,17 @@ use tokio::sync::mpsc;
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
 
+/// The local CA (served at `/spacehound.crt`) and its key (never served).
+pub const CA_FILE: &str = "tls-ca.pem";
+pub const CA_KEY_FILE: &str = "tls-ca-key.pem";
+/// The server certificate (signed by the CA) and its key.
 pub const CERT_FILE: &str = "tls-cert.pem";
 pub const KEY_FILE: &str = "tls-key.pem";
-/// Validity of a generated certificate (self-signed, pinned by the user).
-const VALID_DAYS: i64 = 20 * 365;
+const CA_VALID_DAYS: i64 = 20 * 365;
+/// Server certificates: within the 825 days some platforms accept, re-issued
+/// when fewer than `RENEW_DAYS` are left.
+const LEAF_VALID_DAYS: i64 = 800;
+const RENEW_DAYS: u64 = 30;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `--tls`: `auto` is HTTPS unless every listen address is loopback.
@@ -67,8 +78,8 @@ fn valid_dns(s: &str) -> bool {
 }
 
 /// SANs for the bound addresses: each bound IP (an unspecified address
-/// stands for every address in `machine_ips`), 127.0.0.1, `localhost` and
-/// the hostname.
+/// stands for every non-loopback IPv4 in `machine_ips`: no IPv6 temporary
+/// addresses), 127.0.0.1, `localhost` and the hostname.
 pub fn sans_for(bound: &[IpAddr], machine_ips: &[IpAddr], hostname: Option<&str>) -> Sans {
     let mut ips: Vec<IpAddr> = Vec::new();
     let mut add = |ip: IpAddr| {
@@ -78,7 +89,11 @@ pub fn sans_for(bound: &[IpAddr], machine_ips: &[IpAddr], hostname: Option<&str>
     };
     for ip in bound {
         if ip.is_unspecified() {
-            machine_ips.iter().copied().for_each(&mut add);
+            machine_ips
+                .iter()
+                .filter(|m| m.is_ipv4() && !m.is_loopback())
+                .copied()
+                .for_each(&mut add);
         } else {
             add(*ip);
         }
@@ -93,32 +108,65 @@ pub fn sans_for(bound: &[IpAddr], machine_ips: &[IpAddr], hostname: Option<&str>
     Sans { ips, dns }
 }
 
-/// A new self-signed certificate (PEM) and its private key (PEM).
-pub fn generate(sans: &Sans) -> Result<(String, String)> {
+fn random_serial() -> rcgen::SerialNumber {
+    // A fresh serial each time: Firefox rejects two certificates with the same issuer and serial.
+    let mut serial = [0u8; 16];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut serial);
+    serial[0] &= 0x7f;
+    rcgen::SerialNumber::from_slice(&serial)
+}
+
+fn validity(p: &mut rcgen::CertificateParams, days: i64) {
+    let now = time::OffsetDateTime::now_utc();
+    p.not_before = now - time::Duration::days(1);
+    p.not_after = now + time::Duration::days(days);
+}
+
+/// A new local CA: certificate (PEM) and private key (PEM).
+pub fn generate_ca(hostname: Option<&str>) -> Result<(String, String)> {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+        KeyUsagePurpose,
+    };
+    let mut p = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    let host = hostname.filter(|h| valid_dns(h)).unwrap_or("localhost");
+    dn.push(DnType::CommonName, format!("spacehound local CA ({host})"));
+    dn.push(DnType::OrganizationName, "spacehound");
+    p.distinguished_name = dn;
+    p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    p.serial_number = Some(random_serial());
+    validity(&mut p, CA_VALID_DAYS);
+    let key = KeyPair::generate()?;
+    let cert = p.self_signed(&key)?;
+    Ok((cert.pem(), key.serialize_pem()))
+}
+
+/// A new server certificate for `sans` signed by the CA: (cert PEM, key PEM).
+pub fn issue_leaf(sans: &Sans, ca_pem: &str, ca_key_pem: &str) -> Result<(String, String)> {
     use rcgen::{
         CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair,
-        KeyUsagePurpose, SanType, SerialNumber,
+        KeyUsagePurpose, SanType,
     };
+    let ca_key = KeyPair::from_pem(ca_key_pem)?;
+    // Only the CA's name, key identifier and usages are taken from this re-made
+    // copy: what the signature and the chain need.
+    let ca = CertificateParams::from_ca_cert_pem(ca_pem)?.self_signed(&ca_key)?;
     let mut p = CertificateParams::new(sans.dns.clone())?;
     p.subject_alt_names
         .extend(sans.ips.iter().map(|ip| SanType::IpAddress(*ip)));
     let mut dn = DistinguishedName::new();
     let host = sans.dns.get(1).map_or("localhost", String::as_str);
     dn.push(DnType::CommonName, format!("spacehound ({host})"));
-    dn.push(DnType::OrganizationName, "spacehound self-signed");
     p.distinguished_name = dn;
-    let now = time::OffsetDateTime::now_utc();
-    p.not_before = now - time::Duration::days(1);
-    p.not_after = now + time::Duration::days(VALID_DAYS);
-    // A fresh serial each time: Firefox rejects two certificates with the same issuer and serial.
-    let mut serial = [0u8; 16];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut serial);
-    serial[0] &= 0x7f;
-    p.serial_number = Some(SerialNumber::from_slice(&serial));
+    p.serial_number = Some(random_serial());
     p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    p.use_authority_key_identifier_extension = true;
+    validity(&mut p, LEAF_VALID_DAYS);
     let key = KeyPair::generate()?;
-    let cert = p.self_signed(&key)?;
+    let cert = p.signed_by(&key, &ca, &ca_key)?;
     Ok((cert.pem(), key.serialize_pem()))
 }
 
@@ -139,6 +187,35 @@ pub fn covers(cert_der: &[u8], sans: &Sans) -> bool {
     ips_ok && dns_ok
 }
 
+/// True when `leaf_der` chains to `ca_der` as a server certificate, now and
+/// `RENEW_DAYS` from now.
+pub fn signed_by_ca(leaf_der: &[u8], ca_der: &[u8]) -> bool {
+    let ca = CertificateDer::from(ca_der);
+    let Ok(anchor) = webpki::anchor_from_trusted_cert(&ca) else {
+        return false;
+    };
+    let leaf = CertificateDer::from(leaf_der);
+    let Ok(ee) = webpki::EndEntityCert::try_from(&leaf) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let later = now + Duration::from_secs(RENEW_DAYS * 86400);
+    [now, later].iter().all(|t| {
+        ee.verify_for_usage(
+            webpki::ALL_VERIFICATION_ALGS,
+            std::slice::from_ref(&anchor),
+            &[],
+            rustls_pki_types::UnixTime::since_unix_epoch(*t),
+            webpki::KeyUsage::server_auth(),
+            None,
+            None,
+        )
+        .is_ok()
+    })
+}
+
 /// SHA-256 of the DER certificate, as `AB:CD:...`.
 pub fn fingerprint(cert_der: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, cert_der)
@@ -157,23 +234,28 @@ pub fn pem_to_der(pem: &[u8]) -> Option<Vec<u8>> {
         .map(|c| c.as_ref().to_vec())
 }
 
-/// The certificate in use.
+/// The certificates in use.
 #[derive(Clone)]
 pub struct Loaded {
-    pub cert_pem: String,
-    pub cert_der: Vec<u8>,
+    /// The local CA: what the user imports, and whose fingerprint is shown.
+    pub ca_pem: String,
+    pub ca_der: Vec<u8>,
+    pub leaf_der: Vec<u8>,
     pub config: Arc<ServerConfig>,
 }
 
 impl Loaded {
+    /// Fingerprint of the CA (stable across server certificate re-issues).
     pub fn fingerprint(&self) -> String {
-        fingerprint(&self.cert_der)
+        fingerprint(&self.ca_der)
     }
 }
 
-pub fn server_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerConfig>> {
-    let certs: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_slice_iter(cert_pem.as_bytes()).collect::<Result<_, _>>()?;
+/// Server config presenting `leaf_pem` and the CA (the chain).
+pub fn server_config(leaf_pem: &str, key_pem: &str, ca_pem: &str) -> Result<Arc<ServerConfig>> {
+    let mut certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(leaf_pem.as_bytes()).collect::<Result<_, _>>()?;
+    certs.extend(CertificateDer::pem_slice_iter(ca_pem.as_bytes()).collect::<Result<Vec<_>, _>>()?);
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())?;
     // ring, not aws-lc-rs (cmake/clang, harder musl cross builds); rustls 0.23.48
     // deprecates it only for lacking post-quantum key exchange.
@@ -187,15 +269,28 @@ pub fn server_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerConfig>>
     Ok(Arc::new(c))
 }
 
-pub fn cert_path(p: &Paths) -> PathBuf {
-    p.data_dir.join(CERT_FILE)
+pub fn ca_path(p: &Paths) -> PathBuf {
+    p.data_dir.join(CA_FILE)
+}
+
+fn open_nofollow(path: &Path) -> io::Result<std::fs::File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlag::O_NOFOLLOW.bits())
+        .open(path)
 }
 
 fn read_nofollow(path: &Path) -> io::Result<String> {
-    let mut f = OpenOptions::new()
-        .read(true)
-        .custom_flags(OFlag::O_NOFOLLOW.bits())
-        .open(path)?;
+    let mut s = String::new();
+    open_nofollow(path)?.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+/// A private key file: read it and make sure it is 0600 (fchmod on the open
+/// handle, never through the path).
+fn read_key(path: &Path) -> io::Result<String> {
+    let mut f = open_nofollow(path)?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     let mut s = String::new();
     f.read_to_string(&mut s)?;
     Ok(s)
@@ -213,44 +308,88 @@ fn write_nofollow(path: &Path, data: &str, mode: u32) -> io::Result<()> {
     f.write_all(data.as_bytes())
 }
 
-/// The certificate in the data directory if it is usable and covers `sans`,
-/// else a new one (key 0600, cert 0644). In root mode every file operation
-/// runs with the user's filesystem identity, like the token. Returns
-/// whether a new certificate was made.
-pub fn load_or_create(p: &Paths, sans: &Sans) -> Result<(Loaded, bool)> {
+fn write_pair(dir: &Path, cert: (&str, &str), key: (&str, &str)) -> Result<()> {
+    let (kp, cp) = (dir.join(key.0), dir.join(cert.0));
+    write_nofollow(&kp, key.1, 0o600).with_context(|| kp.display().to_string())?;
+    write_nofollow(&cp, cert.1, 0o644).with_context(|| cp.display().to_string())?;
+    Ok(())
+}
+
+/// A usable CA pair: the certificate parses as a CA and the key loads.
+fn usable_ca(ca: &str, key: &str) -> Option<Vec<u8>> {
+    let params = rcgen::CertificateParams::from_ca_cert_pem(ca).ok()?;
+    if !matches!(params.is_ca, rcgen::IsCa::Ca(_)) {
+        return None;
+    }
+    rcgen::KeyPair::from_pem(key).ok()?;
+    pem_to_der(ca.as_bytes())
+}
+
+/// The CA and server certificate in the data directory, made or re-issued as
+/// needed: the CA when missing or unusable (a 1.1-dev directory has none),
+/// the server certificate when it does not chain to the CA, does not cover
+/// `sans`, or expires within `RENEW_DAYS`. Keys are 0600, certificates 0644;
+/// in root mode every file operation runs with the user's filesystem
+/// identity, like the token, and no file is followed through a symlink.
+/// Returns whether the server certificate was (re-)issued.
+pub fn load_or_create(p: &Paths, sans: &Sans, hostname: Option<&str>) -> Result<(Loaded, bool)> {
     prepare_data_dir(p).with_context(|| p.data_dir.display().to_string())?;
     let _fs = p.as_owner();
-    let (cp, kp) = (p.data_dir.join(CERT_FILE), p.data_dir.join(KEY_FILE));
-    if let (Ok(c), Ok(k)) = (read_nofollow(&cp), read_nofollow(&kp)) {
-        if let (Some(der), Ok(config)) = (pem_to_der(c.as_bytes()), server_config(&c, &k)) {
-            if covers(&der, sans) {
+    let d = &p.data_dir;
+    let ca_pair = match (
+        read_nofollow(&d.join(CA_FILE)),
+        read_key(&d.join(CA_KEY_FILE)),
+    ) {
+        (Ok(c), Ok(k)) => usable_ca(&c, &k).map(|der| (c, k, der)),
+        _ => None,
+    };
+    let (ca, ca_key, ca_der) = match ca_pair {
+        Some(x) => x,
+        None => {
+            let (c, k) = generate_ca(hostname)?;
+            write_pair(d, (CA_FILE, &c), (CA_KEY_FILE, &k))?;
+            let der = pem_to_der(c.as_bytes()).context("generated CA")?;
+            (c, k, der)
+        }
+    };
+    if let (Ok(c), Ok(k)) = (
+        read_nofollow(&d.join(CERT_FILE)),
+        read_key(&d.join(KEY_FILE)),
+    ) {
+        if let (Some(der), Ok(config)) = (pem_to_der(c.as_bytes()), server_config(&c, &k, &ca)) {
+            if signed_by_ca(&der, &ca_der) && covers(&der, sans) {
                 let l = Loaded {
-                    cert_pem: c,
-                    cert_der: der,
+                    ca_pem: ca,
+                    ca_der,
+                    leaf_der: der,
                     config,
                 };
                 return Ok((l, false));
             }
         }
     }
-    let (c, k) = generate(sans)?;
-    write_nofollow(&kp, &k, 0o600).with_context(|| kp.display().to_string())?;
-    write_nofollow(&cp, &c, 0o644).with_context(|| cp.display().to_string())?;
-    let der = pem_to_der(c.as_bytes()).context("generated certificate")?;
-    let config = server_config(&c, &k)?;
+    let (c, k) = issue_leaf(sans, &ca, &ca_key)?;
+    write_pair(d, (CERT_FILE, &c), (KEY_FILE, &k))?;
+    let der = pem_to_der(c.as_bytes()).context("issued certificate")?;
+    let config = server_config(&c, &k, &ca)?;
     Ok((
         Loaded {
-            cert_pem: c,
-            cert_der: der,
+            ca_pem: ca,
+            ca_der,
+            leaf_der: der,
             config,
         },
         true,
     ))
 }
 
-/// Fingerprint of the certificate stored in a data directory, if any.
+/// Fingerprint of the local CA stored in a data directory, if any.
 pub fn stored_fingerprint(data_dir: &Path) -> Option<String> {
-    let pem = std::fs::read(data_dir.join(CERT_FILE)).ok()?;
+    let mut pem = Vec::new();
+    open_nofollow(&data_dir.join(CA_FILE))
+        .ok()?
+        .read_to_end(&mut pem)
+        .ok()?;
     pem_to_der(&pem).map(|d| fingerprint(&d))
 }
 
@@ -329,7 +468,7 @@ async fn redirect_plain(mut sock: TcpStream) {
     let head = String::from_utf8_lossy(&buf[..n]);
     let resp = match https_location(&head, local) {
         Some(loc) => format!(
-            "HTTP/1.1 301 Moved Permanently\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         ),
         None => "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
     };
@@ -380,34 +519,75 @@ mod tests {
             [ip("192.168.1.5"), ip("192.168.1.6"), ip("127.0.0.1")]
         );
         assert_eq!(s.dns, ["localhost", "kali"]);
-        let s = sans_for(
-            &[ip("0.0.0.0")],
-            &[ip("127.0.0.1"), ip("10.0.0.2")],
-            Some("bad_name"),
-        );
-        assert_eq!(s.ips, [ip("127.0.0.1"), ip("10.0.0.2")]);
-        assert_eq!(s.dns, ["localhost"]);
+        // wildcard: non-loopback IPv4 only (no IPv6, no temporary addresses)
+        let machine = [
+            ip("127.0.0.1"),
+            ip("10.0.0.2"),
+            ip("::1"),
+            ip("2001:db8::1234"),
+            ip("fe80::1"),
+            ip("172.17.0.1"),
+        ];
+        for any in ["0.0.0.0", "::"] {
+            let s = sans_for(&[ip(any)], &machine, Some("bad_name"));
+            assert_eq!(s.ips, [ip("10.0.0.2"), ip("172.17.0.1"), ip("127.0.0.1")]);
+            assert_eq!(s.dns, ["localhost"]);
+        }
     }
 
     #[test]
-    fn generated_cert_covers_its_sans_only() {
+    fn ca_is_a_ca_and_leaf_verifies_against_it() {
+        let (ca, ca_key) = generate_ca(Some("kali")).unwrap();
+        let params = rcgen::CertificateParams::from_ca_cert_pem(&ca).unwrap();
+        assert!(matches!(params.is_ca, rcgen::IsCa::Ca(_)));
+        assert!(params
+            .key_usages
+            .contains(&rcgen::KeyUsagePurpose::KeyCertSign));
+        assert!(params.key_usages.contains(&rcgen::KeyUsagePurpose::CrlSign));
         let s = sans_for(&[ip("192.168.1.5")], &[], Some("kali"));
-        let (c, k) = generate(&s).unwrap();
-        assert!(c.starts_with("-----BEGIN CERTIFICATE-----"));
-        server_config(&c, &k).unwrap();
-        let der = pem_to_der(c.as_bytes()).unwrap();
+        let (leaf, key) = issue_leaf(&s, &ca, &ca_key).unwrap();
+        server_config(&leaf, &key, &ca).unwrap();
+        let ca_der = pem_to_der(ca.as_bytes()).unwrap();
+        let der = pem_to_der(leaf.as_bytes()).unwrap();
+        assert!(signed_by_ca(&der, &ca_der));
+        // rustls' own verifier, with the CA as the only root and the bound IP as name
+        verify_with_rustls(&der, &ca_der, "192.168.1.5").unwrap();
+        assert!(verify_with_rustls(&der, &ca_der, "192.168.1.9").is_err());
+        // another CA does not do
+        let (other, _) = generate_ca(None).unwrap();
+        let other_der = pem_to_der(other.as_bytes()).unwrap();
+        assert!(!signed_by_ca(&der, &other_der));
+        assert!(verify_with_rustls(&der, &other_der, "192.168.1.5").is_err());
+        // coverage
         assert!(covers(&der, &s));
         let more = sans_for(&[ip("192.168.1.5"), ip("192.168.1.9")], &[], Some("kali"));
         assert!(!covers(&der, &more));
         let renamed = sans_for(&[ip("192.168.1.5")], &[], Some("other"));
         assert!(!covers(&der, &renamed));
         assert!(!covers(b"junk", &s));
-        let fp = fingerprint(&der);
+        let fp = fingerprint(&ca_der);
         assert_eq!(fp.len(), 32 * 3 - 1);
         assert!(fp.bytes().all(|b| b == b':' || b.is_ascii_hexdigit()));
-        // a new one each time (fresh key and serial)
-        let (c2, _) = generate(&s).unwrap();
-        assert_ne!(fingerprint(&pem_to_der(c2.as_bytes()).unwrap()), fp);
+    }
+
+    fn verify_with_rustls(leaf: &[u8], ca: &[u8], name: &str) -> Result<(), rustls::Error> {
+        use rustls::client::danger::ServerCertVerifier;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from(ca.to_vec())).unwrap();
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let v =
+            rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .unwrap();
+        v.verify_server_cert(
+            &CertificateDer::from(leaf.to_vec()),
+            &[],
+            &ServerName::try_from(name.to_string()).unwrap(),
+            &[],
+            rustls_pki_types::UnixTime::now(),
+        )
+        .map(drop)
     }
 
     #[test]
@@ -437,48 +617,88 @@ mod tests {
         }
     }
 
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
     #[test]
-    fn files_reused_regenerated_and_private() {
+    fn ca_stable_leaf_reissued_files_private() {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
+        let dir = p.data_dir.clone();
         let s = sans_for(&[ip("127.0.0.1")], &[], None);
-        let (a, new) = load_or_create(&p, &s).unwrap();
+        let (a, new) = load_or_create(&p, &s, Some("kali")).unwrap();
         assert!(new);
-        let mode = |f: &str| {
-            std::fs::metadata(p.data_dir.join(f))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777
-        };
-        assert_eq!(mode(KEY_FILE), 0o600);
-        assert_eq!(mode(CERT_FILE), 0o644);
-        assert_eq!(stored_fingerprint(&p.data_dir), Some(a.fingerprint()));
-        let (b, new) = load_or_create(&p, &s).unwrap();
+        assert_eq!(mode(&dir.join(KEY_FILE)), 0o600);
+        assert_eq!(mode(&dir.join(CA_KEY_FILE)), 0o600);
+        assert_eq!(mode(&dir.join(CERT_FILE)), 0o644);
+        assert_eq!(mode(&dir.join(CA_FILE)), 0o644);
+        assert_eq!(stored_fingerprint(&dir), Some(a.fingerprint()));
+        assert_eq!(a.fingerprint(), fingerprint(&a.ca_der));
+        // reused as is
+        let (b, new) = load_or_create(&p, &s, Some("kali")).unwrap();
         assert!(!new);
-        assert_eq!(a.cert_der, b.cert_der);
-        // a new address is not covered: regenerate
+        assert_eq!((&a.ca_der, &a.leaf_der), (&b.ca_der, &b.leaf_der));
+        // a new address: only the server certificate is re-issued
         let s2 = sans_for(&[ip("127.0.0.1"), ip("127.0.0.2")], &[], None);
-        let (c, new) = load_or_create(&p, &s2).unwrap();
+        let (c, new) = load_or_create(&p, &s2, Some("kali")).unwrap();
         assert!(new);
-        assert_ne!(c.cert_der, a.cert_der);
-        // unreadable / broken files: regenerate
-        std::fs::write(p.data_dir.join(KEY_FILE), "junk").unwrap();
-        assert!(load_or_create(&p, &s2).unwrap().1);
-        // a loose key file is tightened
-        std::fs::set_permissions(
-            p.data_dir.join(KEY_FILE),
-            std::fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
-        std::fs::write(p.data_dir.join(CERT_FILE), "junk").unwrap();
-        load_or_create(&p, &s2).unwrap();
-        assert_eq!(mode(KEY_FILE), 0o600);
-        // never follows a symlink
-        std::fs::remove_file(p.data_dir.join(KEY_FILE)).unwrap();
-        let target = d.path().join("elsewhere");
-        std::os::unix::fs::symlink(&target, p.data_dir.join(KEY_FILE)).unwrap();
-        assert!(load_or_create(&p, &s2).is_err());
-        assert!(!target.exists());
+        assert_ne!(c.leaf_der, a.leaf_der);
+        assert_eq!(c.ca_der, a.ca_der);
+        assert_eq!(c.fingerprint(), a.fingerprint());
+        assert!(signed_by_ca(&c.leaf_der, &c.ca_der));
+        // broken server key: re-issued, CA kept
+        std::fs::write(dir.join(KEY_FILE), "junk").unwrap();
+        let (e, new) = load_or_create(&p, &s2, None).unwrap();
+        assert!(new);
+        assert_eq!(e.ca_der, a.ca_der);
+        // loose keys are tightened on reuse
+        for f in [KEY_FILE, CA_KEY_FILE] {
+            std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert!(!load_or_create(&p, &s2, None).unwrap().1);
+        assert_eq!(mode(&dir.join(KEY_FILE)), 0o600);
+        assert_eq!(mode(&dir.join(CA_KEY_FILE)), 0o600);
+    }
+
+    #[test]
+    fn leaf_only_dir_migrates_to_a_ca() {
+        // a 1.1-dev data directory: a self-signed leaf, no CA
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        std::fs::create_dir_all(&p.data_dir).unwrap();
+        let s = sans_for(&[ip("127.0.0.1")], &[], None);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut old = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        old.subject_alt_names
+            .push(rcgen::SanType::IpAddress(ip("127.0.0.1")));
+        let leaf = old.self_signed(&key).unwrap().pem();
+        std::fs::write(p.data_dir.join(CERT_FILE), &leaf).unwrap();
+        std::fs::write(p.data_dir.join(KEY_FILE), key.serialize_pem()).unwrap();
+        let (l, new) = load_or_create(&p, &s, None).unwrap();
+        assert!(new);
+        assert!(p.data_dir.join(CA_FILE).exists());
+        assert_ne!(l.leaf_der, pem_to_der(leaf.as_bytes()).unwrap());
+        assert!(signed_by_ca(&l.leaf_der, &l.ca_der));
+    }
+
+    #[test]
+    fn symlinked_keys_are_refused() {
+        for f in [CA_KEY_FILE, KEY_FILE] {
+            let d = tempfile::tempdir().unwrap();
+            let p = paths(d.path());
+            let s = sans_for(&[ip("127.0.0.1")], &[], None);
+            load_or_create(&p, &s, None).unwrap();
+            std::fs::remove_file(p.data_dir.join(f)).unwrap();
+            let target = d.path().join("elsewhere");
+            std::os::unix::fs::symlink(&target, p.data_dir.join(f)).unwrap();
+            assert!(load_or_create(&p, &s, None).is_err(), "{f}");
+            assert!(!target.exists(), "{f}");
+        }
+        // the fingerprint is not read through a symlink either
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("real.pem"), generate_ca(None).unwrap().0).unwrap();
+        std::os::unix::fs::symlink(d.path().join("real.pem"), d.path().join(CA_FILE)).unwrap();
+        assert_eq!(stored_fingerprint(d.path()), None);
     }
 }

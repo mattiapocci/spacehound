@@ -182,7 +182,8 @@ async fn status(State(st): St) -> ApiResult {
     .await
 }
 
-/// The HTTPS certificate (PEM), to import it as trusted on another machine.
+/// The local CA certificate (PEM), to import it as trusted on another machine.
+/// Its key is never served.
 async fn certificate(State(st): St) -> ApiResult {
     let pem = st
         .tls_cert
@@ -351,10 +352,11 @@ async fn suggest_run(State(st): St, body: Bytes) -> ApiResult {
         .find(|s| s.key == key)
         .map_or_else(|| st.user.home.clone(), |s| s.path);
     let timeout = st.cleanup.timeout;
+    let running = Arc::clone(&st.cleanup.running);
     blocking(move || {
         let _busy = busy;
         let before = free_bytes(&path);
-        let r = execute(&plan, timeout).map_err(|e| ApiError::internal(e.to_string()))?;
+        let r = execute(&plan, timeout, &running).map_err(|e| ApiError::internal(e.to_string()))?;
         let freed = match (before, free_bytes(&path)) {
             (Some(b), Some(a)) => a.saturating_sub(b),
             _ => 0,

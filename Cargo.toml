@@ -28,7 +28,7 @@ nix = { version = "0.29", features = ["user", "fs", "dir", "process", "net", "re
 rand = "0.8"
 rayon = "1.12.0"
 # rcgen 0.14 and time 0.3.46+ require rustc 1.88, above our MSRV (1.85)
-rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem", "x509-parser"] }
 ring = "0.17.14"
 rusqlite = { version = "0.32", features = ["bundled"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }

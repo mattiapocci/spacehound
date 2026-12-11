@@ -8,12 +8,14 @@
   `POST /api/suggest/run`; `/api/suggest` items gain an `action` field.
 - **zip to…** next to every zip button: choose where to save the ZIP (browser *Save as* dialog where available, normal
   download otherwise).
-- **Built-in HTTPS**: new `--tls auto|on|off` (default `auto`: HTTPS unless listening on loopback only) with a
-  self-signed certificate kept in the data directory (regenerated when the addresses change), its SHA-256 fingerprint
-  printed with the links, and served at `/spacehound.crt` for importing it. **An installed service exposed on the
+- **Built-in HTTPS**: new `--tls auto|on|off` (default `auto`: HTTPS unless listening on loopback only). A local CA is
+  created once in the data directory and signs the server certificate, which is re-issued silently when the addresses
+  change; the CA's SHA-256 fingerprint is printed with the links and the CA is served at `/spacehound.crt`, so it is
+  imported (trusted) once. **An installed service exposed on the
   network switches to `https://` at its next restart** (plain `http://` requests are redirected).
 - `--iface NAME` listens on **every** IPv4 address of the interface; the links, `spacehound url` and the setup's
   interface picker show all of them (each interface once).
+- Stopping the server gives in-flight requests 10 seconds, then kills a running cleanup command.
 - Release binaries are stripped.
 
 ## 1.0.0

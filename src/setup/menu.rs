@@ -761,15 +761,19 @@ impl Setup {
         (names, labels)
     }
 
-    /// What to expect from the self-signed HTTPS certificate.
+    /// What to expect from the HTTPS certificate (signed by spacehound's local CA).
     fn https_note(&self) {
         self.dim(self.t(
-            "Sulla rete il servizio usa HTTPS con un certificato autofirmato: il browser avvisa una volta \
-             (accetta l'eccezione), oppure scarica il certificato dall'interfaccia (link in fondo alla pagina) \
-             e importalo in Windows / nel browser per togliere l'avviso. Confronta l'impronta SHA-256.",
-            "On the network the service uses HTTPS with a self-signed certificate: the browser warns once \
-             (accept the exception), or download the certificate from the web UI (link at the bottom of the page) \
-             and import it into Windows / the browser to remove the warning. Compare the SHA-256 fingerprint.",
+            "In rete il servizio usa HTTPS con un certificato firmato da una CA locale di spacehound: il browser \
+             avvisa finché non la rendi attendibile (puoi accettare l'eccezione). Per togliere l'avviso scarica il \
+             certificato CA dal link in fondo all'interfaccia web e importalo: su Windows in \"Autorità di \
+             certificazione radice attendibili\" (Chrome ed Edge usano l'archivio di Windows); in Firefox in \
+             Impostazioni -> Certificati -> Autorità -> Importa (attendibile per i siti web). Confronta l'impronta SHA-256.",
+            "On the network the service uses HTTPS with a certificate signed by a local spacehound CA: the browser \
+             warns until you trust it (you can accept the exception). To remove the warning download the CA \
+             certificate from the link at the bottom of the web UI and import it: on Windows into \"Trusted Root \
+             Certification Authorities\" (Chrome and Edge use the Windows store); in Firefox under Settings -> \
+             Certificates -> Authorities -> Import (trust for websites). Compare the SHA-256 fingerprint.",
         ));
     }
 
@@ -853,8 +857,8 @@ impl Setup {
                         "Reachable from EVERY network this machine is connected to (customer VPN included).",
                     ));
                     self.warn(self.t(
-                        "HTTPS con certificato autofirmato: chi ha il token può cancellare file.",
-                        "HTTPS with a self-signed certificate: anyone with the token can delete files.",
+                        "HTTPS con la CA locale di spacehound: chi ha il token può cancellare file.",
+                        "HTTPS with spacehound's local CA: anyone with the token can delete files.",
                     ));
                     let word = self.t("SI", "YES");
                     let q = format!(
@@ -1497,10 +1501,10 @@ impl Setup {
         }
         if uses_tls(c, &ifaces) {
             match crate::tls::stored_fingerprint(&self.data) {
-                Some(fp) => self.say(&format!("  Certificate SHA-256: {fp}")),
+                Some(fp) => self.say(&format!("  CA certificate SHA-256: {fp}")),
                 None => self.dim(self.t(
-                    "  (certificato HTTPS non ancora creato: lo crea il servizio all'avvio)",
-                    "  (HTTPS certificate not created yet: the service creates it at startup)",
+                    "  (CA HTTPS non ancora creata: la crea il servizio all'avvio)",
+                    "  (HTTPS CA not created yet: the service creates it at startup)",
                 )),
             }
             self.https_note();

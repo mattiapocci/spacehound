@@ -14,7 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -101,8 +101,26 @@ pub struct ActionInfo {
 
 /// The PATH user actions see: the system PATH plus the usual per-user bin dirs.
 pub fn user_path(home: &Path) -> String {
+    user_path_with(home, true)
+}
+
+/// The official Go install location (a system dir, normally root-owned).
+pub const GO_DIR: &str = "/usr/local/go/bin";
+
+fn user_path_with(home: &Path, go_dir: bool) -> String {
     let h = home.to_string_lossy();
-    format!("{SYSTEM_PATH}:{h}/go/bin:{h}/.local/bin:{h}/.cargo/bin")
+    let go = if go_dir {
+        format!(":{GO_DIR}")
+    } else {
+        String::new()
+    };
+    format!("{SYSTEM_PATH}{go}:{h}/go/bin:{h}/.local/bin:{h}/.cargo/bin")
+}
+
+/// Root-owned and writable by nobody else (lstat: a symlink does not count).
+pub fn root_owned_dir(p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
 }
 
 pub fn is_executable(p: &Path) -> bool {
@@ -124,6 +142,9 @@ pub struct Probe<'a> {
     pub bus: bool,
     /// The server's own environment.
     pub env: &'a [(OsString, OsString)],
+    /// [`GO_DIR`] is root-owned and not writable by others: required to search
+    /// it in root mode.
+    pub go_dir_safe: bool,
 }
 
 fn set(env: &mut Vec<(OsString, OsString)>, k: &str, v: impl Into<OsString>) {
@@ -153,7 +174,10 @@ impl Action {
         let (dirs, cwd) = match self.run_as {
             RunAs::Root if !root => return Err(NotRunnable::NeedsRoot),
             RunAs::Root => (ROOT_DIRS.join(":"), PathBuf::from("/")),
-            RunAs::User => (user_path(&user.home), user.home.clone()),
+            RunAs::User => (
+                user_path_with(&user.home, !root || p.go_dir_safe),
+                user.home.clone(),
+            ),
         };
         let (name, exe) = self
             .programs
@@ -240,8 +264,19 @@ pub struct RunOutput {
 
 /// Run `plan` with stdin=/dev/null and stdout+stderr captured (the last
 /// [`OUTPUT_MAX`] bytes) in its own process group, killed after `timeout`.
-pub fn execute(plan: &Plan, timeout: Duration) -> io::Result<RunOutput> {
-    let (rd, wr) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC)?;
+/// While it runs its process group id is kept in `running` (0 otherwise), so
+/// [`Cleanup::kill_running`] can stop it.
+pub fn execute(plan: &Plan, timeout: Duration, running: &AtomicI32) -> io::Result<RunOutput> {
+    let (rd, wr) =
+        nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC | nix::fcntl::OFlag::O_NONBLOCK)?;
+    // the child's ends must block like ordinary stdout/stderr
+    {
+        use std::os::fd::AsRawFd;
+        nix::fcntl::fcntl(
+            wr.as_raw_fd(),
+            nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::empty()),
+        )?;
+    }
     let wr2 = wr.try_clone()?;
     let mut child = {
         let mut cmd = Command::new(&plan.argv[0]);
@@ -259,11 +294,27 @@ pub fn execute(plan: &Plan, timeout: Duration) -> io::Result<RunOutput> {
     let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
     let sink = Arc::clone(&tail);
     let (done_tx, done_rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_reader = Arc::clone(&stop);
     std::thread::spawn(move || {
         let mut f = std::fs::File::from(rd);
         let mut buf = [0u8; 8192];
-        while let Ok(n) = f.read(&mut buf) {
-            if n == 0 {
+        loop {
+            let n = match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    // a descendant that left the group may keep the pipe open
+                    if stop_reader.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            if stop_reader.load(Ordering::Acquire) {
                 break;
             }
             let mut t = sink.lock().unwrap_or_else(|e| e.into_inner());
@@ -276,6 +327,7 @@ pub fn execute(plan: &Plan, timeout: Duration) -> io::Result<RunOutput> {
         let _ = done_tx.send(());
     });
     let pgid = nix::unistd::Pid::from_raw(child.id() as i32);
+    running.store(child.id() as i32, Ordering::Release);
     let deadline = Instant::now() + timeout;
     let (status, timed_out) = loop {
         if let Some(st) = child.try_wait()? {
@@ -288,8 +340,14 @@ pub fn execute(plan: &Plan, timeout: Duration) -> io::Result<RunOutput> {
         }
         std::thread::sleep(left.min(Duration::from_millis(50)));
     };
-    // A leftover process outside the group may hold the pipe: don't wait forever.
-    let _ = done_rx.recv_timeout(Duration::from_secs(2));
+    running.store(0, Ordering::Release);
+    // Whatever is left of the group goes too; something that left the group
+    // may still hold the pipe: read for a short grace period, then stop.
+    let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
+    if done_rx.recv_timeout(Duration::from_secs(2)).is_err() {
+        stop.store(true, Ordering::Release);
+        let _ = done_rx.recv_timeout(Duration::from_secs(1));
+    }
     let t = tail.lock().unwrap_or_else(|e| e.into_inner());
     let from = t.len().saturating_sub(OUTPUT_MAX);
     Ok(RunOutput {
@@ -304,6 +362,8 @@ pub struct Cleanup {
     actions: Vec<Action>,
     pub timeout: Duration,
     busy: Arc<AtomicBool>,
+    /// Process group of the running command (0: none).
+    pub running: Arc<AtomicI32>,
 }
 
 /// Held while an action runs; releases the lock on drop.
@@ -328,11 +388,23 @@ impl Cleanup {
             actions,
             timeout,
             busy: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicI32::new(0)),
         }
     }
 
     pub fn get(&self, key: &str) -> Option<&Action> {
         self.actions.iter().find(|a| a.key == key)
+    }
+
+    /// Kill the running command's process group, if any (server shutdown).
+    pub fn kill_running(&self) {
+        let pg = self.running.load(Ordering::Acquire);
+        if pg > 0 {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pg),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
     }
 
     /// Take the lock, or None when another action is running.
@@ -355,6 +427,7 @@ pub fn live_probe<'a>(
         is_exec,
         bus: Path::new(&format!("/run/user/{}/bus", user.uid)).exists(),
         env,
+        go_dir_safe: root_owned_dir(Path::new(GO_DIR)),
     }
 }
 
@@ -387,6 +460,7 @@ mod tests {
             is_exec,
             bus: true,
             env,
+            go_dir_safe: false,
         }
     }
 
@@ -454,7 +528,7 @@ mod tests {
         assert_eq!(get(&plan.env, "LOGNAME"), Some("bob"));
         assert_eq!(
             get(&plan.env, "PATH"),
-            Some("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/bob/go/bin:/home/bob/.local/bin:/home/bob/.cargo/bin")
+            Some("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin:/home/bob/go/bin:/home/bob/.local/bin:/home/bob/.cargo/bin")
         );
         // system dirs come first
         let both =
@@ -565,6 +639,7 @@ mod tests {
         let r = execute(
             &sh("echo out; echo err >&2; exit 3"),
             Duration::from_secs(10),
+            &AtomicI32::new(0),
         )
         .unwrap();
         assert_eq!(r.exit, Some(3));
@@ -574,7 +649,12 @@ mod tests {
             "{}",
             r.output
         );
-        let r = execute(&sh("read x; echo got:$x"), Duration::from_secs(10)).unwrap();
+        let r = execute(
+            &sh("read x; echo got:$x"),
+            Duration::from_secs(10),
+            &AtomicI32::new(0),
+        )
+        .unwrap();
         assert_eq!((r.exit, r.output.as_str()), (Some(0), "got:\n"));
     }
 
@@ -583,6 +663,7 @@ mod tests {
         let r = execute(
             &sh("i=0; while [ $i -lt 3000 ]; do echo line-$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done"),
             Duration::from_secs(30),
+            &AtomicI32::new(0),
         )
         .unwrap();
         assert_eq!(r.output.len(), OUTPUT_MAX);
@@ -598,11 +679,74 @@ mod tests {
         let r = execute(
             &sh("sleep 30 & sleep 30; echo never"),
             Duration::from_millis(300),
+            &AtomicI32::new(0),
         )
         .unwrap();
         assert!(r.timed_out);
         assert_eq!(r.exit, None);
         assert!(t0.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn execute_does_not_wait_for_leftovers() {
+        // a background child in the group is killed once the command exits;
+        // one that left the group (setsid) and keeps the pipe is abandoned
+        for (script, max) in [
+            ("echo a; sleep 30 & echo b", 1500),
+            ("echo a; setsid sleep 8 & echo b", 6000),
+        ] {
+            let t0 = Instant::now();
+            let r = execute(&sh(script), Duration::from_secs(30), &AtomicI32::new(0)).unwrap();
+            assert_eq!(r.exit, Some(0), "{script}");
+            assert_eq!(r.output, "a\nb\n", "{script}");
+            assert!(t0.elapsed() < Duration::from_millis(max), "{script}");
+        }
+    }
+
+    #[test]
+    fn kill_running_stops_the_command() {
+        let c = Arc::new(Cleanup::default());
+        let c2 = Arc::clone(&c);
+        let t0 = Instant::now();
+        let h = std::thread::spawn(move || {
+            execute(&sh("sleep 30"), Duration::from_secs(60), &c2.running).unwrap()
+        });
+        while c.running.load(Ordering::Acquire) == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        c.kill_running();
+        let r = h.join().unwrap();
+        assert_eq!(r.exit, None);
+        assert!(!r.timed_out);
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        assert_eq!(c.running.load(Ordering::Acquire), 0);
+        c.kill_running(); // nothing running: no-op
+    }
+
+    #[test]
+    fn go_dir_only_when_root_owned_in_root_mode() {
+        let go = allowlist()
+            .into_iter()
+            .find(|a| a.key == "go_build")
+            .unwrap();
+        let ex = |p: &Path| {
+            p == Path::new("/usr/local/go/bin/go") || p == Path::new("/usr/sbin/runuser")
+        };
+        // user mode: always searched
+        let (plan, _) = go.plan(&user(1000), &probe(1000, &ex, &[])).unwrap();
+        assert_eq!(plan.argv[0], "/usr/local/go/bin/go");
+        // root mode: only if root-owned and not writable by others
+        assert_eq!(
+            go.plan(&user(1000), &probe(0, &ex, &[])).unwrap_err(),
+            NotRunnable::NotInstalled
+        );
+        let mut p = probe(0, &ex, &[]);
+        p.go_dir_safe = true;
+        let (plan, _) = go.plan(&user(1000), &p).unwrap();
+        assert_eq!(plan.argv[4], "/usr/local/go/bin/go");
+        assert!(root_owned_dir(Path::new("/usr/bin")));
+        let d = tempfile::tempdir().unwrap();
+        assert!(!root_owned_dir(d.path()) || nix::unistd::geteuid().is_root());
     }
 
     #[test]

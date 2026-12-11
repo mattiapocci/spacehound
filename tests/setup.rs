@@ -365,7 +365,7 @@ fn url_lines_add_the_fingerprint_with_https() {
         url_lines(&c, "TOK", &ifs, Some("AA:BB")),
         [
             "https://192.168.1.5:8798/?t=TOK",
-            "Certificate SHA-256: AA:BB"
+            "CA certificate SHA-256: AA:BB"
         ]
     );
     assert_eq!(

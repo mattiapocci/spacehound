@@ -83,7 +83,7 @@ footer{padding:0 16px 24px;margin-top:-56px;font-size:12px}footer a{color:var(--
   <a data-tab="suggest" data-i18n="tab_suggest">🧹 Suggestions</a>
 </nav>
 <main id="main"></main>
-<footer id="foot" hidden><a id="certdl" download="spacehound.crt" data-i18n="cert_dl" data-i18n-title="cert_dl_title">🔒 Download the HTTPS certificate</a></footer>
+<footer id="foot" hidden><a id="certdl" download="spacehound.crt" data-i18n="cert_dl" data-i18n-title="cert_dl_title">🔒 Download the spacehound CA certificate</a></footer>
 <div id="selbar"><b id="selinfo"></b><button id="selclear" data-i18n="sel_clear">Clear selection</button><button class="danger" id="seldel" data-i18n="sel_delete">🗑 Delete selected</button></div>
 <div id="toast"></div>
 <div id="runres" role="dialog" aria-modal="true"><div class="box"><b id="runhead"></b><div class="muted" id="runnote" data-i18n="run_rescan">Sizes come from the index: Rescan for accurate values.</div><pre id="runout"></pre><button id="runclose" data-i18n="close">Close</button></div></div>
@@ -187,8 +187,8 @@ footer{padding:0 16px 24px;margin-top:-56px;font-size:12px}footer a{color:var(--
   "run_busy": "Another cleanup command is running: wait for it to finish.",
   "run_unavailable": "This command cannot run here.",
   "close": "Close",
-  "cert_dl": "🔒 Download the HTTPS certificate",
-  "cert_dl_title": "Import it into Windows (Trusted Root Certification Authorities) or the browser to remove the certificate warning",
+  "cert_dl": "🔒 Download the spacehound CA certificate",
+  "cert_dl_title": "Import it on Windows into \"Trusted Root Certification Authorities\" (used by Chrome and Edge), and in Firefox under Settings → Certificates → Authorities → Import (trust for websites), to remove the certificate warning",
   "err": {
     "not_ready": "Index not ready yet: wait for the first scan to finish",
     "not_found": "Not found",
@@ -337,8 +337,8 @@ footer{padding:0 16px 24px;margin-top:-56px;font-size:12px}footer a{color:var(--
   "run_busy": "Un altro comando di pulizia è in corso: attendi che finisca.",
   "run_unavailable": "Questo comando non può essere eseguito qui.",
   "close": "Chiudi",
-  "cert_dl": "🔒 Scarica il certificato HTTPS",
-  "cert_dl_title": "Importalo in Windows (Autorità di certificazione radice attendibili) o nel browser per togliere l'avviso sul certificato",
+  "cert_dl": "🔒 Scarica il certificato CA di spacehound",
+  "cert_dl_title": "Importalo in Windows in \"Autorità di certificazione radice attendibili\" (usato da Chrome ed Edge) e in Firefox in Impostazioni → Certificati → Autorità → Importa (attendibile per i siti web) per togliere l'avviso sul certificato",
   "err": {
     "not_ready": "indice non ancora pronto: attendi la fine della prima scansione",
     "not_found": "non trovato",
@@ -442,7 +442,7 @@ const dt = t => t? dtFmt().format(new Date(t*1000)):'';
 async function api(path, opts={}){
   const r = await fetch(path, {...opts, headers:{'X-Token':T,'Content-Type':'application/json'}});
   let j; try{ j = await r.json(); }catch(e){ j = {error: r.status===403 ? t('token_bad') : r.status+' '+r.statusText}; }
-  if(!r.ok){ const err = new Error(errText(j.code, j.error || r.status)); err.code = j.code; throw err; }
+  if(!r.ok){ const err = new Error(errText(j.code, j.error || r.status)); err.code = j.code; err.raw = j.error; throw err; }
   return j;
 }
 function toast(msg, ms=6000){ const t=$('#toast'); t.textContent=msg; t.style.display='block'; clearTimeout(toast.h); toast.h=setTimeout(()=>t.style.display='none', ms); }
@@ -677,7 +677,7 @@ async function runAction(x){
   toast(t('running',{cmd:a.cmd}), 15*60000);
   let r;
   try{ r = await api('/api/suggest/run',{method:'POST', body:JSON.stringify({key:x.key})}); }
-  catch(e){ toast('❌ '+(e.code==='not_ready' ? t('run_busy') : e.code==='not_found' ? t('run_unavailable') : e.message), 15000); return; }
+  catch(e){ toast('❌ '+(e.code==='not_ready' ? t('run_busy') : e.code==='not_found' ? t('run_unavailable') + (e.raw ? ' ('+e.raw+')' : '') : e.message), 15000); return; }
   $('#toast').style.display = 'none';
   $('#runhead').textContent = r.timed_out ? t('run_timeout',{cmd:a.cmd}) : r.ok ? t('run_ok',{cmd:a.cmd, size:fmt(r.freed)}) : t('run_fail',{cmd:a.cmd, exit:r.exit==null?'—':r.exit});
   $('#runout').textContent = r.output;

@@ -62,12 +62,14 @@ struct ServeArgs {
     /// File manager command used to open folders (default: thunar, else xdg-open)
     #[arg(long, value_name = "CMD")]
     file_manager: Option<String>,
-    /// HTTPS with a self-signed certificate: auto = on unless listening on loopback only
+    /// HTTPS (certificate from a local spacehound CA): auto = on unless listening on loopback only
     #[arg(long, value_enum, default_value = "auto")]
     tls: TlsMode,
 }
 
 const IFACE_WAIT: Duration = Duration::from_secs(120);
+/// How long in-flight requests may run after SIGTERM/SIGINT.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const MAX_SCAN_THREADS: usize = 16;
 
 fn main() -> ExitCode {
@@ -253,16 +255,12 @@ fn host_with_port(ip: IpAddr, port: u16) -> String {
     }
 }
 
-/// Every IP the machine has (for the certificate of a wildcard bind).
+/// Every IPv4 the machine has (for the certificate of a wildcard bind;
+/// `tls::sans_for` keeps the non-loopback ones).
 fn machine_ips() -> Vec<IpAddr> {
-    net::list_addrs()
+    net::list_ifaces()
         .into_iter()
-        .filter_map(|(_, ip)| ip)
-        .filter(|ip| match ip {
-            IpAddr::V4(_) => true,
-            // link-local IPv6 needs a zone id: not usable in a URL host
-            IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
-        })
+        .map(|(_, ip)| IpAddr::V4(ip))
         .collect()
 }
 
@@ -304,7 +302,7 @@ fn serve(a: ServeArgs) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    rt.block_on(async move {
+    let res = rt.block_on(async move {
         let mut ips: Vec<IpAddr> = Vec::new();
         for host in &hosts {
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), a.port))
@@ -324,7 +322,8 @@ fn serve(a: ServeArgs) -> Result<()> {
                 .ok()
                 .and_then(|h| h.into_string().ok());
             let sans = tls::sans_for(&ips, &machine_ips(), hostname.as_deref());
-            let (loaded, _) = tls::load_or_create(&paths, &sans).context("TLS certificate")?;
+            let (loaded, _) = tls::load_or_create(&paths, &sans, hostname.as_deref())
+                .context("TLS certificate")?;
             Some(loaded)
         } else {
             None
@@ -349,14 +348,14 @@ fn serve(a: ServeArgs) -> Result<()> {
             ));
         }
         if let Some(t) = &tls {
-            say(&format!("Certificate SHA-256: {}", t.fingerprint()));
+            say(&format!("CA certificate SHA-256: {}", t.fingerprint()));
         }
         for host in hosts
             .iter()
             .filter(|h| !matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1"))
         {
             let how = if tls.is_some() {
-                "HTTPS, self-signed certificate"
+                "HTTPS, local CA certificate"
             } else {
                 "plain HTTP"
             };
@@ -387,11 +386,11 @@ fn serve(a: ServeArgs) -> Result<()> {
             scanner,
             opener: Opener::detect(a.file_manager),
             cleanup: Cleanup::default(),
-            tls_cert: tls.map(|t| t.cert_pem.into_bytes()),
+            tls_cert: tls.map(|t| t.ca_pem.into_bytes()),
             check_host,
             allowed_hosts,
         });
-        let app = router(state);
+        let app = router(Arc::clone(&state));
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             stop_signal.await;
@@ -417,11 +416,30 @@ fn serve(a: ServeArgs) -> Result<()> {
                 }
             }
         }
-        while let Some(r) = servers.join_next().await {
-            r.context("server")?.context("server")?;
+        let drain = async {
+            while let Some(r) = servers.join_next().await {
+                r.context("server")?.context("server")?;
+            }
+            anyhow::Ok(())
+        };
+        // After a stop signal, in-flight requests (a zip download, a cleanup
+        // command) get SHUTDOWN_GRACE; then a running cleanup command is killed.
+        let mut stop = stop_rx.clone();
+        let deadline = async move {
+            let _ = stop.wait_for(|s| *s).await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        };
+        tokio::select! {
+            r = drain => r,
+            () = deadline => {
+                state.cleanup.kill_running();
+                Ok(())
+            }
         }
-        Ok(())
-    })
+    });
+    // Blocking work still running (a zip being written) must not hold the exit.
+    rt.shutdown_timeout(Duration::from_secs(2));
+    res
 }
 
 #[cfg(test)]

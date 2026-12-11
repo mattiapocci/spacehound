@@ -115,7 +115,7 @@ pub fn url_lines(
 ) -> Vec<String> {
     let mut v = access_urls(c, token, ifaces);
     if let (true, Some(fp)) = (uses_tls(c, ifaces), fingerprint) {
-        v.push(format!("Certificate SHA-256: {fp}"));
+        v.push(format!("CA certificate SHA-256: {fp}"));
     }
     v
 }

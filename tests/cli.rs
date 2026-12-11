@@ -299,7 +299,7 @@ fn localhost_host_is_allowed() {
 
 const WARN_ANY: &str =
     "WARNING: listening on 0.0.0.0 (plain HTTP). Anyone with the token can delete files.";
-const WARN_ANY_TLS: &str = "WARNING: listening on 0.0.0.0 (HTTPS, self-signed certificate). Anyone with the token can delete files.";
+const WARN_ANY_TLS: &str = "WARNING: listening on 0.0.0.0 (HTTPS, local CA certificate). Anyone with the token can delete files.";
 
 #[test]
 fn non_local_host_warns() {
@@ -322,10 +322,11 @@ fn non_local_host_defaults_to_https() {
     let more = srv.more_lines();
     assert!(more.iter().any(|l| l == WARN_ANY_TLS), "{more:?}");
     assert!(
-        more.iter().any(|l| l.starts_with("Certificate SHA-256: ")),
+        more.iter()
+            .any(|l| l.starts_with("CA certificate SHA-256: ")),
         "{more:?}"
     );
-    let pem = std::fs::read(data.path().join("tls-cert.pem")).unwrap();
+    let pem = std::fs::read(data.path().join("tls-ca.pem")).unwrap();
     let (code, _, _) = https_get(
         "127.0.0.1",
         srv.port,
@@ -596,21 +597,25 @@ fn tls_on_serves_https_with_its_certificate() {
     let data = TempDir::new().unwrap();
     let srv = start(&data, &root, &["--tls", "on"]);
     assert!(srv.url.starts_with("https://127.0.0.1:"), "{}", srv.url);
-    let pem = std::fs::read(data.path().join("tls-cert.pem")).unwrap();
+    // the client trusts only the local CA: the server must present a chain to it
+    let pem = std::fs::read(data.path().join("tls-ca.pem")).unwrap();
+    let leaf = std::fs::read(data.path().join("tls-cert.pem")).unwrap();
     let fp = spacehound::tls::stored_fingerprint(data.path()).unwrap();
     let lines = srv.more_lines();
     assert!(
         lines
             .iter()
-            .any(|l| l == &format!("Certificate SHA-256: {fp}")),
+            .any(|l| l == &format!("CA certificate SHA-256: {fp}")),
         "{lines:?}"
     );
     use std::os::unix::fs::PermissionsExt;
-    let key_mode = std::fs::metadata(data.path().join("tls-key.pem"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(key_mode & 0o777, 0o600);
+    for k in ["tls-key.pem", "tls-ca-key.pem"] {
+        let key_mode = std::fs::metadata(data.path().join(k))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(key_mode & 0o777, 0o600, "{k}");
+    }
     let (code, _, body) = https_get(
         "127.0.0.1",
         srv.port,
@@ -628,7 +633,9 @@ fn tls_on_serves_https_with_its_certificate() {
         &pem,
     );
     assert_eq!(code, 200);
+    // the CA certificate, never a key
     assert_eq!(body, pem);
+    assert!(!String::from_utf8_lossy(&body).contains("PRIVATE KEY"));
     let head = head.to_ascii_lowercase();
     assert!(
         head.contains("content-type: application/x-x509-ca-cert"),
@@ -637,7 +644,7 @@ fn tls_on_serves_https_with_its_certificate() {
     assert!(head.contains("filename=\"spacehound.crt\""), "{head}");
     // plain HTTP on the TLS port: redirected to https on the same address
     let raw = http_raw("127.0.0.1", srv.port, "/?t=abc");
-    assert!(raw.starts_with("HTTP/1.1 301"), "{raw}");
+    assert!(raw.starts_with("HTTP/1.1 307"), "{raw}");
     assert!(
         raw.contains(&format!(
             "Location: https://127.0.0.1:{}/?t=abc\r\n",
@@ -645,12 +652,13 @@ fn tls_on_serves_https_with_its_certificate() {
         )),
         "{raw}"
     );
-    // restart: the same certificate is reused
+    // restart: the same CA and server certificate are reused
     drop(srv);
     let srv = start(&data, &root, &["--tls", "on"]);
+    assert_eq!(std::fs::read(data.path().join("tls-ca.pem")).unwrap(), pem);
     assert_eq!(
         std::fs::read(data.path().join("tls-cert.pem")).unwrap(),
-        pem
+        leaf
     );
     assert_eq!(
         https_get(
@@ -671,6 +679,7 @@ fn tls_auto_is_plain_http_on_loopback() {
     let srv = start(&data, &root, &[]);
     assert!(srv.url.starts_with("http://127.0.0.1:"), "{}", srv.url);
     assert!(!data.path().join("tls-cert.pem").exists());
+    assert!(!data.path().join("tls-ca.pem").exists());
     let (code, body) = srv.get(&format!("/spacehound.crt?t={}", srv.token));
     assert_eq!(code, 404, "{body}");
     assert_eq!(srv.get("/spacehound.crt").0, 403);

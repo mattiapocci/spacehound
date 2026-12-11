@@ -24,8 +24,11 @@ Scegli **uno** di questi tre modi, poi lancia `spacehound setup` (vedi sotto).
 2. **Compilazione dai sorgenti con cargo**:
 
    ```bash
-   cargo install spacehound
+   cargo install --locked spacehound
    ```
+
+   `--locked` usa le versioni delle dipendenze con cui spacehound è stato provato; senza, cargo prende le più recenti,
+   alcune delle quali richiedono un Rust più nuovo della 1.85.
 
    Prerequisiti:
    - Rust **1.85 o successivo**: da [rustup](https://rustup.rs) (consigliato) o dal pacchetto `cargo` della tua
@@ -61,7 +64,7 @@ Oppure avvia il server a mano:
 
 ```bash
 spacehound                 # serve su http://127.0.0.1:8765 (stampa il link con il token)
-spacehound --iface eth1    # serve su https://<ogni IPv4 di eth1>:8765 (certificato autofirmato)
+spacehound --iface eth1    # serve su https://<ogni IPv4 di eth1>:8765 (certificato da una CA locale)
 spacehound --root /home --port 9000
 spacehound url             # stampa il link (o i link) dell'installazione
 spacehound version
@@ -137,7 +140,8 @@ le dimensioni esatte.
 quella finestra (`showSaveFilePicker`) solo in Chrome / Edge e solo su una pagina sicura: HTTPS (il default quando
 spacehound è esposto in rete) oppure `localhost` / `127.0.0.1` (es. con `ssh -L`). Altrove (Firefox, o `--tls off` in
 rete) il pulsante ripiega sul download normale, salvato dove decide il browser; attivando *Chiedi dove salvare ogni file*
-nelle impostazioni del browser la richiesta compare per ogni download.
+nelle impostazioni del browser la richiesta compare per ogni download. In breve: **la finestra di salvataggio richiede
+la pagina `https://`** (o localhost); su un indirizzo LAN in `http://` semplice ottieni sempre il download normale.
 
 ### Sintassi di ricerca
 
@@ -156,28 +160,37 @@ Esempio: `backup ext:iso,ova >1G`.
   conferma. Un elenco di cartelle di sistema (`/usr`, `/etc`, `/var/lib/dpkg`, la tua home, ogni `/home/*`, la radice
   indicizzata, ...) non può essere cancellato: la protezione vale esattamente per quelle cartelle, **non per il loro
   contenuto** (un file dentro `/etc` si può cancellare).
-- In rete la connessione è **HTTPS con certificato autofirmato** (vedi [HTTPS](#https)); su `127.0.0.1` è HTTP
-  semplice, che non esce dalla macchina. Il token resta obbligatorio. Esponilo solo su reti fidate, cioè la rete host-only
+- In rete la connessione è **HTTPS con un certificato della CA locale di spacehound** (vedi [HTTPS](#https)); su
+  `127.0.0.1` è HTTP semplice, che non esce dalla macchina. Il token resta obbligatorio. Esponilo solo su reti fidate, cioè la rete host-only
   o NAT della VM. **Mai sulle interfacce VPN** (`tun*`, `tap*`, `wg*`, `ppp*`, `vpn*`): il setup lo segnala.
 - In modalità root il servizio lavora su `~/.cache/spacehound` solo con i permessi **del tuo utente** (mai con quelli
   di root) e si rifiuta di partire se quella cartella è un link simbolico o non è tua.
 - L'indirizzo predefinito è `127.0.0.1`. Per l'accesso remoto preferisci un tunnel ssh:
   `ssh -L 8765:127.0.0.1:8765 host`.
+- Il controllo dell'header `Host` (contro il DNS rebinding) vale solo quando spacehound ascolta su indirizzi di loopback;
+  su un indirizzo di rete la protezione è il token (e HTTPS).
+- Fermando il servizio (SIGTERM / `systemctl stop`) le richieste in corso (un download zip, un comando di pulizia ▶)
+  hanno 10 secondi per finire, poi vengono interrotte e un comando di pulizia in corso viene terminato.
 
 ## HTTPS
 
 Con `--tls auto` (il default) spacehound usa **HTTPS** quando ascolta su un indirizzo non di loopback (`--iface`, un IP
 della LAN, `0.0.0.0`) e HTTP semplice su `127.0.0.1` / `::1`. `--tls on` / `--tls off` lo forzano.
 
-- Il certificato è autofirmato e viene creato al primo uso: `~/.cache/spacehound/tls-cert.pem` e `tls-key.pem` (0600).
-  Copre ogni indirizzo di ascolto, `127.0.0.1`, `localhost` e il nome host, e si rigenera da solo quando gli indirizzi
-  cambiano. La sua impronta SHA-256 viene stampata con il link (`spacehound url`, setup, avvio del server).
-- Il browser **avvisa una volta** per il certificato autofirmato: controlla l'impronta e accetta l'eccezione.
-- Per togliere l'avviso rendi attendibile il certificato: scaricalo dal link in fondo all'interfaccia web (**🔒 Scarica il
-  certificato HTTPS**, `/spacehound.crt`), poi su **Windows** doppio clic -> *Installa certificato* -> *Utente corrente*
-  (o *Computer locale*) -> *Colloca tutti i certificati nel seguente archivio* -> *Autorità di certificazione radice
-  attendibili* -> Fine, e riavvia il browser. Chrome ed Edge usano l'archivio di Windows; **Firefox** ha il suo:
-  *Impostazioni -> Privacy e sicurezza -> Certificati -> Mostra certificati -> Autorità -> Importa*.
+- Al primo uso spacehound crea una **autorità di certificazione locale** (`~/.cache/spacehound/tls-ca.pem`, chiave
+  `tls-ca-key.pem` 0600, valida 20 anni) e un certificato del server firmato da essa (`tls-cert.pem`, `tls-key.pem`
+  0600). Il certificato del server copre ogni indirizzo di ascolto (per `0.0.0.0`: ogni IPv4 non di loopback),
+  `127.0.0.1`, `localhost` e il nome host, e viene riemesso in silenzio quando gli indirizzi cambiano o si avvicina la
+  scadenza. La CA resta la stessa, quindi la rendi attendibile **una volta sola**. L'impronta SHA-256 stampata con il link
+  (`spacehound url`, setup, avvio del server) è quella della CA.
+- Finché non rendi attendibile la CA il browser avvisa sul certificato: controlla l'impronta e accetta l'eccezione.
+- Per togliere l'avviso rendi attendibile la CA: scaricala dal link in fondo all'interfaccia web (**🔒 Scarica il
+  certificato CA di spacehound**, `/spacehound.crt`; la chiave della CA non viene mai servita), poi:
+  - **Windows** (usato da Chrome ed Edge): doppio clic -> *Installa certificato* -> *Utente corrente* (o *Computer
+    locale*) -> *Colloca tutti i certificati nel seguente archivio* -> **Autorità di certificazione radice attendibili** ->
+    Fine, e riavvia il browser;
+  - **Firefox** ha il suo archivio: *Impostazioni -> Privacy e sicurezza -> Certificati -> Mostra certificati -> Autorità
+    -> Importa*, e spunta *Considera attendibile questa CA per l'identificazione di siti web*.
 - **Aggiornando dalla 1.0**: un servizio installato ed esposto in rete passa a `https://` al prossimo riavvio (il vecchio
   link `http://` viene rediretto). `spacehound url` stampa il nuovo link.
 
@@ -187,7 +200,7 @@ della LAN, `0.0.0.0`) e HTTP semplice su `127.0.0.1` / `::1`. `--tls on` / `--tl
 |---|---|
 | *connection refused* da un altro computer | servizio fermo, oppure in ascolto solo su 127.0.0.1 -> menu "Stato" |
 | timeout da un altro computer | firewall (host o VM), oppure IP sbagliato |
-| il browser avvisa "connessione non privata" / "potenziale rischio" | normale con il certificato autofirmato: confronta l'impronta e accetta, oppure importa il certificato (vedi [HTTPS](#https)) |
+| il browser avvisa "connessione non privata" / "potenziale rischio" | normale finché non rendi attendibile la CA di spacehound: confronta l'impronta e accetta, oppure importa la CA (vedi [HTTPS](#https)) |
 | avviso "N non leggibili" | servono permessi root -> `spacehound setup` e scegli *root* |
 | il file manager non si apre | `sudo apt install thunar`, oppure `--file-manager <cmd>`; la sessione grafica deve essere raggiungibile |
 | L'IP di eth1 è cambiato (DHCP) | menu di setup -> riavvia |
@@ -197,7 +210,7 @@ della LAN, `0.0.0.0`) e HTTP semplice su `127.0.0.1` / `::1`. `--tls on` / `--tl
 
 | Cosa | Dove |
 |---|---|
-| Indice, token, log, certificato | `~/.cache/spacehound/` (`index.db`, `index.db.new`, `token` 0600, `server.log`, `tls-cert.pem`, `tls-key.pem` 0600), oppure `$SPACEHOUND_DATA_DIR`; circa 100-150 MB per milione di file |
+| Indice, token, log, certificato | `~/.cache/spacehound/` (`index.db`, `index.db.new`, `token` 0600, `server.log`, `tls-ca.pem`, `tls-ca-key.pem` 0600, `tls-cert.pem`, `tls-key.pem` 0600), oppure `$SPACEHOUND_DATA_DIR`; circa 100-150 MB per milione di file |
 | Configurazione | `~/.config/spacehound/install.conf` |
 | Servizio | `~/.config/systemd/user/spacehound.service` (modalità root: `/etc/systemd/system/spacehound.service`) |
 | Binario in modalità root | `/usr/local/lib/spacehound/spacehound` |
