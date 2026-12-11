@@ -350,6 +350,11 @@ fn serve(a: ServeArgs) -> Result<()> {
         if let Some(t) = &tls {
             say(&format!("CA certificate SHA-256: {}", t.fingerprint()));
         }
+        for ip in tls.iter().flat_map(|t| &t.outside) {
+            say(&format!(
+                "WARNING: {ip} is not a private/local address: the spacehound CA cannot certify it, so browsers will reject HTTPS on {ip}."
+            ));
+        }
         for host in hosts
             .iter()
             .filter(|h| !matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1"))

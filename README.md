@@ -176,7 +176,11 @@ a LAN IP, `0.0.0.0`) and plain HTTP on `127.0.0.1` / `::1`. `--tls on` / `--tls 
   `tls-ca-key.pem` 0600, valid 20 years) and a server certificate signed by it (`tls-cert.pem`, `tls-key.pem` 0600).
   The server certificate covers every listen address (for `0.0.0.0`: every non-loopback IPv4), `127.0.0.1`,
   `localhost` and the host name, and is re-issued silently when the addresses change or it nears expiry. The CA stays
-  the same, so you trust it **once**. The SHA-256 fingerprint printed with the link (`spacehound url`, setup, server
+  the same, so you trust it **once**. The CA is **name-constrained** (critical `nameConstraints`): it can only
+  certify private, loopback, link-local and CGNAT addresses (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16,
+  100.64/10, ::1, fc00::/7, fe80::/10), `localhost` and this machine's name, so even a leaked CA key cannot impersonate a
+  public website. A public listen address is left out of the certificate, with a warning at startup: browsers reject
+  HTTPS on it. The SHA-256 fingerprint printed with the link (`spacehound url`, setup, server
   banner) is the CA's.
 - Until you trust the CA the browser warns about the certificate: check the fingerprint and accept the exception.
 - To remove the warning, trust the CA: download it from the link at the bottom of the web UI

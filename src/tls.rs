@@ -122,6 +122,120 @@ fn validity(p: &mut rcgen::CertificateParams, days: i64) {
     p.not_after = now + time::Duration::days(days);
 }
 
+/// Address ranges the local CA may certify (its critical nameConstraints):
+/// private, loopback, link-local and CGNAT. The CA is imported as a trusted
+/// root and its key is a user-owned file: if it leaked, it could not be used
+/// to impersonate public websites.
+pub const PERMITTED_NETS: [(&str, u8); 9] = [
+    ("10.0.0.0", 8),
+    ("172.16.0.0", 12),
+    ("192.168.0.0", 16),
+    ("127.0.0.0", 8),
+    ("169.254.0.0", 16),
+    ("100.64.0.0", 10),
+    ("::1", 128),
+    ("fc00::", 7),
+    ("fe80::", 10),
+];
+
+fn in_net(ip: IpAddr, net: IpAddr, bits: u8) -> bool {
+    match (ip, net) {
+        (IpAddr::V4(a), IpAddr::V4(n)) => {
+            let m = u32::MAX.checked_shl(32 - u32::from(bits)).unwrap_or(0);
+            u32::from(a) & m == u32::from(n) & m
+        }
+        (IpAddr::V6(a), IpAddr::V6(n)) => {
+            let m = u128::MAX.checked_shl(128 - u32::from(bits)).unwrap_or(0);
+            u128::from(a) & m == u128::from(n) & m
+        }
+        _ => false,
+    }
+}
+
+/// True when the local CA may certify `ip` (see [`PERMITTED_NETS`]).
+pub fn permitted_ip(ip: IpAddr) -> bool {
+    PERMITTED_NETS
+        .iter()
+        .any(|(n, b)| n.parse::<IpAddr>().is_ok_and(|net| in_net(ip, net, *b)))
+}
+
+/// The CA's permitted DNS names: `localhost`, the hostname and `<hostname>.local`.
+fn permitted_dns(hostname: Option<&str>) -> Vec<String> {
+    let mut v = vec!["localhost".to_string()];
+    if let Some(h) = hostname
+        .map(str::to_ascii_lowercase)
+        .filter(|h| valid_dns(h))
+    {
+        if h != "localhost" {
+            v.push(format!("{h}.local"));
+            v.insert(1, h);
+        }
+    }
+    v
+}
+
+fn name_constraints(hostname: Option<&str>) -> rcgen::NameConstraints {
+    use rcgen::{CidrSubnet, GeneralSubtree};
+    let mut permitted: Vec<GeneralSubtree> = PERMITTED_NETS
+        .iter()
+        .filter_map(|(n, b)| n.parse::<IpAddr>().ok().map(|ip| (ip, *b)))
+        .map(|(ip, b)| GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(ip, b)))
+        .collect();
+    permitted.extend(
+        permitted_dns(hostname)
+            .into_iter()
+            .map(GeneralSubtree::DnsName),
+    );
+    rcgen::NameConstraints {
+        permitted_subtrees: permitted,
+        excluded_subtrees: vec![],
+    }
+}
+
+/// True when the CA certificate carries nameConstraints with permitted subtrees.
+pub fn ca_is_constrained(ca_pem: &str) -> bool {
+    rcgen::CertificateParams::from_ca_cert_pem(ca_pem).is_ok_and(|p| {
+        p.name_constraints
+            .is_some_and(|n| !n.permitted_subtrees.is_empty())
+    })
+}
+
+/// The DNS names a stored CA permits.
+fn ca_dns_names(ca_pem: &str) -> Vec<String> {
+    rcgen::CertificateParams::from_ca_cert_pem(ca_pem)
+        .ok()
+        .and_then(|p| p.name_constraints)
+        .map(|n| {
+            n.permitted_subtrees
+                .into_iter()
+                .filter_map(|t| match t {
+                    rcgen::GeneralSubtree::DnsName(d) => Some(d),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `sans` without what the CA may not certify (every name in a certificate
+/// must satisfy the CA's constraints, or the whole certificate is rejected),
+/// and the left-out addresses.
+pub fn constrained_sans(sans: &Sans, ca_dns: &[String]) -> (Sans, Vec<IpAddr>) {
+    let (ips, outside): (Vec<IpAddr>, Vec<IpAddr>) =
+        sans.ips.iter().partition(|ip| permitted_ip(**ip));
+    let dns = sans
+        .dns
+        .iter()
+        .filter(|d| {
+            ca_dns
+                .iter()
+                .any(|c| *d == c || d.ends_with(&format!(".{c}")))
+        })
+        .cloned()
+        .collect();
+    (Sans { ips, dns }, outside)
+}
+
 /// A new local CA: certificate (PEM) and private key (PEM).
 pub fn generate_ca(hostname: Option<&str>) -> Result<(String, String)> {
     use rcgen::{
@@ -136,6 +250,7 @@ pub fn generate_ca(hostname: Option<&str>) -> Result<(String, String)> {
     p.distinguished_name = dn;
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    p.name_constraints = Some(name_constraints(hostname));
     p.serial_number = Some(random_serial());
     validity(&mut p, CA_VALID_DAYS);
     let key = KeyPair::generate()?;
@@ -242,6 +357,9 @@ pub struct Loaded {
     pub ca_der: Vec<u8>,
     pub leaf_der: Vec<u8>,
     pub config: Arc<ServerConfig>,
+    /// Listen addresses outside the CA's name constraints (public IPs): left
+    /// out of the server certificate, so browsers reject HTTPS on them.
+    pub outside: Vec<IpAddr>,
 }
 
 impl Loaded {
@@ -321,6 +439,10 @@ fn usable_ca(ca: &str, key: &str) -> Option<Vec<u8>> {
     if !matches!(params.is_ca, rcgen::IsCa::Ca(_)) {
         return None;
     }
+    // a 1.1-dev CA without nameConstraints is replaced (once)
+    if !ca_is_constrained(ca) {
+        return None;
+    }
     rcgen::KeyPair::from_pem(key).ok()?;
     pem_to_der(ca.as_bytes())
 }
@@ -352,6 +474,8 @@ pub fn load_or_create(p: &Paths, sans: &Sans, hostname: Option<&str>) -> Result<
             (c, k, der)
         }
     };
+    let (sans, outside) = constrained_sans(sans, &ca_dns_names(&ca));
+    let sans = &sans;
     if let (Ok(c), Ok(k)) = (
         read_nofollow(&d.join(CERT_FILE)),
         read_key(&d.join(KEY_FILE)),
@@ -363,6 +487,7 @@ pub fn load_or_create(p: &Paths, sans: &Sans, hostname: Option<&str>) -> Result<
                     ca_der,
                     leaf_der: der,
                     config,
+                    outside,
                 };
                 return Ok((l, false));
             }
@@ -378,6 +503,7 @@ pub fn load_or_create(p: &Paths, sans: &Sans, hostname: Option<&str>) -> Result<
             ca_der,
             leaf_der: der,
             config,
+            outside,
         },
         true,
     ))
@@ -700,5 +826,106 @@ mod tests {
         std::fs::write(d.path().join("real.pem"), generate_ca(None).unwrap().0).unwrap();
         std::os::unix::fs::symlink(d.path().join("real.pem"), d.path().join(CA_FILE)).unwrap();
         assert_eq!(stored_fingerprint(d.path()), None);
+    }
+
+    fn v4(a: [u8; 4], m: u8) -> rcgen::GeneralSubtree {
+        rcgen::GeneralSubtree::IpAddress(rcgen::CidrSubnet::from_addr_prefix(IpAddr::from(a), m))
+    }
+
+    fn v6(a: &str, m: u8) -> rcgen::GeneralSubtree {
+        rcgen::GeneralSubtree::IpAddress(rcgen::CidrSubnet::from_addr_prefix(ip(a), m))
+    }
+
+    #[test]
+    fn ca_is_name_constrained_critically() {
+        let (ca, _) = generate_ca(Some("kali")).unwrap();
+        let params = rcgen::CertificateParams::from_ca_cert_pem(&ca).unwrap();
+        let nc = params.name_constraints.expect("nameConstraints");
+        use rcgen::GeneralSubtree::DnsName;
+        assert_eq!(
+            nc.permitted_subtrees,
+            [
+                v4([10, 0, 0, 0], 8),
+                v4([172, 16, 0, 0], 12),
+                v4([192, 168, 0, 0], 16),
+                v4([127, 0, 0, 0], 8),
+                v4([169, 254, 0, 0], 16),
+                v4([100, 64, 0, 0], 10),
+                v6("::1", 128),
+                v6("fc00::", 7),
+                v6("fe80::", 10),
+                DnsName("localhost".into()),
+                DnsName("kali".into()),
+                DnsName("kali.local".into()),
+            ]
+        );
+        assert!(nc.excluded_subtrees.is_empty());
+        // id-ce-nameConstraints (2.5.29.30) followed by critical = TRUE
+        let der = pem_to_der(ca.as_bytes()).unwrap();
+        let ext = [0x06, 0x03, 0x55, 0x1d, 0x1e, 0x01, 0x01, 0xff];
+        assert!(der.windows(ext.len()).any(|w| w == ext), "not critical");
+        assert!(ca_is_constrained(&ca));
+    }
+
+    #[test]
+    fn constrained_ca_rejects_public_names() {
+        let (ca, ca_key) = generate_ca(Some("kali")).unwrap();
+        let ca_der = pem_to_der(ca.as_bytes()).unwrap();
+        let ok = sans_for(&[ip("192.168.1.5")], &[], Some("kali"));
+        let der = pem_to_der(issue_leaf(&ok, &ca, &ca_key).unwrap().0.as_bytes()).unwrap();
+        for name in ["192.168.1.5", "127.0.0.1", "localhost", "kali"] {
+            verify_with_rustls(&der, &ca_der, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        assert!(signed_by_ca(&der, &ca_der));
+        // a server certificate naming a public address does not verify
+        let public = Sans {
+            ips: vec![ip("8.8.8.8")],
+            dns: vec!["localhost".into()],
+        };
+        let bad = pem_to_der(issue_leaf(&public, &ca, &ca_key).unwrap().0.as_bytes()).unwrap();
+        assert!(verify_with_rustls(&bad, &ca_der, "8.8.8.8").is_err());
+        assert!(!signed_by_ca(&bad, &ca_der));
+        assert!(permitted_ip(ip("100.64.1.1")) && permitted_ip(ip("fd00::1")));
+        assert!(!permitted_ip(ip("8.8.8.8")) && !permitted_ip(ip("2001:db8::1")));
+    }
+
+    #[test]
+    fn public_bound_address_is_left_out_and_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let s = sans_for(&[ip("192.168.1.5"), ip("8.8.8.8")], &[], Some("kali"));
+        let (l, _) = load_or_create(&p, &s, Some("kali")).unwrap();
+        assert_eq!(l.outside, [ip("8.8.8.8")]);
+        assert!(signed_by_ca(&l.leaf_der, &l.ca_der));
+        verify_with_rustls(&l.leaf_der, &l.ca_der, "192.168.1.5").unwrap();
+        // stable: not re-issued on every start
+        assert!(!load_or_create(&p, &s, Some("kali")).unwrap().1);
+        // a hostname the CA does not cover (renamed machine) is left out too
+        let (l2, _) = load_or_create(&p, &s, Some("renamed")).unwrap();
+        assert_eq!(l2.ca_der, l.ca_der);
+        verify_with_rustls(&l2.leaf_der, &l2.ca_der, "192.168.1.5").unwrap();
+    }
+
+    #[test]
+    fn unconstrained_ca_is_regenerated() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        std::fs::create_dir_all(&p.data_dir).unwrap();
+        // a 1.1-dev CA: no nameConstraints
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut old = rcgen::CertificateParams::default();
+        old.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        old.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let old_pem = old.self_signed(&key).unwrap().pem();
+        assert!(!ca_is_constrained(&old_pem));
+        std::fs::write(p.data_dir.join(CA_FILE), &old_pem).unwrap();
+        std::fs::write(p.data_dir.join(CA_KEY_FILE), key.serialize_pem()).unwrap();
+        let s = sans_for(&[ip("127.0.0.1")], &[], None);
+        let (l, _) = load_or_create(&p, &s, None).unwrap();
+        assert_ne!(l.ca_pem, old_pem);
+        assert!(ca_is_constrained(&l.ca_pem));
+        // once: the new CA is kept
+        let (l2, _) = load_or_create(&p, &s, None).unwrap();
+        assert_eq!(l2.ca_der, l.ca_der);
     }
 }

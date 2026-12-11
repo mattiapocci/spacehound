@@ -3,8 +3,9 @@
 
 use spacehound::env::RealUser;
 use spacehound::setup::{
-    access_urls, exec_path, iface_choices, resolve_root_dir, server_args, system_unit, url_lines,
-    user_unit, uses_tls, Autostart, Expose, InstallConf, Lang, Mode, ROOT_BIN,
+    access_urls, exec_path, iface_choices, resolve_root_dir, server_args, system_unit,
+    uncertifiable_ips, url_lines, user_unit, uses_tls, Autostart, Expose, InstallConf, Lang, Mode,
+    ROOT_BIN,
 };
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -582,4 +583,25 @@ fn iface_picker_lists_each_interface_once() {
             ("eth0".to_string(), "eth0  10.0.0.2".to_string()),
         ]
     );
+}
+
+#[test]
+fn public_link_addresses_are_flagged() {
+    let ifs = vec![
+        ("lo".to_string(), Ipv4Addr::LOCALHOST),
+        ("eth0".to_string(), Ipv4Addr::new(8, 8, 8, 8)),
+        ("eth1".to_string(), Ipv4Addr::new(192, 168, 1, 5)),
+        ("eth1".to_string(), Ipv4Addr::new(203, 0, 113, 7)),
+    ];
+    let iface = |n: &str| conf(Expose::Iface(n.into()));
+    assert_eq!(
+        uncertifiable_ips(&iface("eth1"), &ifs),
+        [Ipv4Addr::new(203, 0, 113, 7)]
+    );
+    assert_eq!(
+        uncertifiable_ips(&conf(Expose::All), &ifs),
+        [Ipv4Addr::new(8, 8, 8, 8), Ipv4Addr::new(203, 0, 113, 7)]
+    );
+    assert!(uncertifiable_ips(&iface("lo"), &ifs).is_empty());
+    assert!(uncertifiable_ips(&conf(Expose::Local), &ifs).is_empty());
 }

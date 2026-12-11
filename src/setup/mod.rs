@@ -106,6 +106,30 @@ pub fn uses_tls(c: &InstallConf, ifaces: &[(String, Ipv4Addr)]) -> bool {
     }
 }
 
+/// Link addresses the local CA cannot certify (public IPs): browsers reject
+/// HTTPS on them.
+pub fn uncertifiable_ips(c: &InstallConf, ifaces: &[(String, Ipv4Addr)]) -> Vec<Ipv4Addr> {
+    if !uses_tls(c, ifaces) {
+        return vec![];
+    }
+    let ips: Vec<Ipv4Addr> = match &c.expose {
+        Expose::Local => vec![],
+        Expose::Iface(name) => crate::net::ipv4s_of(name, ifaces),
+        Expose::All => ifaces
+            .iter()
+            .map(|(_, ip)| *ip)
+            .filter(|ip| !ip.is_loopback())
+            .collect(),
+    };
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    for ip in ips {
+        if !crate::tls::permitted_ip(std::net::IpAddr::V4(ip)) && !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
+}
+
 /// The access links, then the certificate fingerprint when HTTPS is used.
 pub fn url_lines(
     c: &InstallConf,

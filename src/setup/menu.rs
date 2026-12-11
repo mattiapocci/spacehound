@@ -7,8 +7,8 @@
 use super::conf::{shell_quote, Autostart, Expose, InstallConf, Mode};
 use super::unit::{exec_path, system_unit, user_unit, ROOT_BIN, SYS_UNIT, UNIT};
 use super::{
-    access_urls, conf_path, data_dir, iface_choices, load_conf_or_default, read_token, uses_tls,
-    Lang,
+    access_urls, conf_path, data_dir, iface_choices, load_conf_or_default, read_token,
+    uncertifiable_ips, uses_tls, Lang,
 };
 use crate::env::{real_user, RealUser};
 use crate::net::{is_vpn_iface, list_ifaces};
@@ -1508,6 +1508,15 @@ impl Setup {
                 )),
             }
             self.https_note();
+            for ip in uncertifiable_ips(c, &ifaces) {
+                self.warn(&format!(
+                    "{ip}: {}",
+                    self.t(
+                        "non è un indirizzo privato/locale: la CA di spacehound non può certificarlo, i browser rifiuteranno HTTPS su questo indirizzo.",
+                        "not a private/local address: the spacehound CA cannot certify it, browsers will reject HTTPS on this address.",
+                    )
+                ));
+            }
         }
         if c.expose == Expose::Local {
             self.dim(&format!(

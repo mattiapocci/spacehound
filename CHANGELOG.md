@@ -11,7 +11,8 @@
 - **Built-in HTTPS**: new `--tls auto|on|off` (default `auto`: HTTPS unless listening on loopback only). A local CA is
   created once in the data directory and signs the server certificate, which is re-issued silently when the addresses
   change; the CA's SHA-256 fingerprint is printed with the links and the CA is served at `/spacehound.crt`, so it is
-  imported (trusted) once. **An installed service exposed on the
+  imported (trusted) once. The CA is name-constrained (critical) to private/local addresses, `localhost` and the host
+  name. **An installed service exposed on the
   network switches to `https://` at its next restart** (plain `http://` requests are redirected).
 - `--iface NAME` listens on **every** IPv4 address of the interface; the links, `spacehound url` and the setup's
   interface picker show all of them (each interface once).
