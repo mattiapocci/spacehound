@@ -4,32 +4,71 @@
 
 Find what's eating your disk. A disk-space analyzer with a web UI, in the spirit of **WinDirStat + Everything**:
 it indexes the disk once, then you browse, search and delete instantly. A single binary, no runtime dependencies.
-It is the Rust successor of DiskWatch.
 
 ![spacehound](docs/screenshot.png)
 
 ## Install
 
+Pick **one** of these three ways, then run `spacehound setup` (see below).
+
+1. **Prebuilt binary with cargo-binstall** (a static binary, installed in seconds, no compiler needed):
+
+   ```bash
+   cargo binstall spacehound
+   ```
+
+   This needs [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) (`cargo install cargo-binstall`, or its
+   one-line installer).
+
+2. **Build from source with cargo**:
+
+   ```bash
+   cargo install spacehound
+   ```
+
+   Prerequisites:
+   - Rust **1.85 or newer**: from [rustup](https://rustup.rs) (recommended) or your distribution's `cargo` package
+     (check with `cargo --version`);
+   - a **C compiler**, because SQLite is compiled in: `sudo apt install build-essential` (Debian / Ubuntu / Kali),
+     `sudo dnf install gcc` (Fedora), `sudo pacman -S base-devel` (Arch).
+
+   The binary lands in `~/.cargo/bin`, which must be in your `PATH` (rustup sets that up; otherwise add
+   `export PATH="$HOME/.cargo/bin:$PATH"` to `~/.bashrc` or `~/.zshrc` and open a new terminal).
+
+3. **Prebuilt tarball from [GitHub Releases](https://github.com/mattiapocci/spacehound/releases)** (static Linux
+   binaries for x86_64 and aarch64): download, verify and install to `~/.local/bin`:
+
+   ```bash
+   T=x86_64-unknown-linux-musl          # or aarch64-unknown-linux-musl
+   cd "$(mktemp -d)"
+   curl -LO https://github.com/mattiapocci/spacehound/releases/latest/download/spacehound-$T.tar.gz
+   curl -LO https://github.com/mattiapocci/spacehound/releases/latest/download/SHA256SUMS
+   sha256sum -c --ignore-missing SHA256SUMS && tar xzf spacehound-$T.tar.gz \
+     && install -Dm755 spacehound ~/.local/bin/spacehound
+   ```
+
+   `~/.local/bin` must be in your `PATH` (it is on most distributions once the folder exists; log out and back in).
+
+Then configure it (service, exposure, permissions) with the guided setup:
+
 ```bash
-cargo install spacehound          # from crates.io
-cargo binstall spacehound         # prebuilt binary
+spacehound setup
 ```
 
-Or download `spacehound-<target>.tar.gz` (x86_64 / aarch64, Linux musl) from the
-[Releases](https://github.com/mattiapocci/spacehound/releases) page, verify it against `SHA256SUMS` (`sha256sum -c --ignore-missing SHA256SUMS`), and put the
-`spacehound` binary somewhere in your `PATH`.
-
-Then run it:
+Or run the server by hand:
 
 ```bash
 spacehound                 # serves http://127.0.0.1:8765 (the link with the token is printed)
+spacehound --iface eth1    # serves https://<every IPv4 of eth1>:8765 (self-signed certificate)
 spacehound --root /home --port 9000
 spacehound url             # print the access link(s) of the installed setup
 spacehound version
 ```
 
-Server flags: `--root` (default `/`), `--host` (default `127.0.0.1`), `--iface <name>` (bind to an interface's IPv4,
-e.g. `eth1`), `--port` (default `8765`), `--rescan-every <hours>`, `--rescan`, `--new-token`, `--file-manager <cmd>`.
+Server flags: `--root` (default `/`), `--host` (default `127.0.0.1`), `--iface <name>` (listen on **every** IPv4
+address of an interface, e.g. `eth1`: one link per address), `--port` (default `8765`), `--tls auto|on|off` (default
+`auto`: HTTPS unless listening on loopback only, see [HTTPS](#https)), `--rescan-every <hours>`, `--rescan`,
+`--new-token`, `--file-manager <cmd>`.
 
 ## `spacehound setup`
 
@@ -48,9 +87,10 @@ Run it as a normal user, **without sudo**: it asks for the password only when ne
 | Start | systemd service | starts by itself; or manually with `spacehound` |
 | Automatic rescan | never | 6h / 24h |
 
-At the end it prints the link to open, like `http://IP:8765/?t=TOKEN`. Run `spacehound setup` again for a menu: show
-the link, change the configuration, start/stop the service, read the logs, regenerate the token, update or uninstall.
-If a DiskWatch installation is found, the menu offers to migrate from it. In root mode the service runs only
+At the end it prints the link to open: `http://127.0.0.1:8765/?t=TOKEN` when local only, `https://IP:8765/?t=TOKEN`
+plus the certificate fingerprint when exposed on the network. The interface picker lists each interface once with all
+its IPv4 addresses. Run `spacehound setup` again for a menu: show the link, change the configuration, start/stop the
+service, read the logs, regenerate the token, update or uninstall. In root mode the service runs only
 `/usr/local/lib/spacehound/spacehound` (or a binary already in `/usr/bin` or `/usr/local/bin`), never a path writable
 by the user.
 
@@ -61,9 +101,39 @@ by the user.
 - **Largest files**: on the whole disk or only in the current folder.
 - **Extensions**: how much space each file type takes.
 - **Suggestions**: caches, trash, apt, journal, snap, docker, pip/npm/go, wordlists... with the command to clean them.
+  For commands that only clear a cache rebuilt when needed, a **▶** button runs it for you (after a confirmation
+  showing the exact command and the user it runs as), then shows the exit status, the space freed and the output.
 - Per-item buttons: open the folder in Thunar (or `xdg-open`, or `--file-manager <cmd>`), zip on the fly (no temporary
-  file, so it works on a full disk), download the original file, delete.
+  file, so it works on a full disk), **zip to…** (choose where to save it), download the original file, delete.
 - Multi-select and bulk delete. The index updates itself after every deletion.
+
+### ▶ cleanup actions
+
+The commands are a fixed list inside spacehound (the browser only says which suggestion; no command text is ever sent):
+
+| Suggestion | Command | Runs as |
+|---|---|---|
+| Go build cache | `go clean -cache` | your user |
+| Go modules | `go clean -modcache` | your user |
+| pip cache | `pip cache purge` (or `pip3`) | your user |
+| npm cache | `npm cache clean --force` | your user |
+| Trash | `gio trash --empty` | your user |
+| Downloaded .deb packages | `apt-get clean` | root |
+| systemd logs | `journalctl --vacuum-size=100M` | root |
+
+Commands that would remove data (docker/podman images and volumes, snaps, databases, wordlists, Downloads...) stay
+hints to run yourself. "root" commands are available only when spacehound runs as root (setup -> *root*), and are then
+taken only from `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`; in root mode "your user" commands run through
+`runuser -u <you>`. One command at a time, 10 minutes at most. The index is not updated by the command: **Rescan** for
+exact sizes.
+
+### zip to…
+
+**zip to…** opens the browser's *Save as* dialog and writes the ZIP straight into the file you choose. Browsers offer
+that dialog (`showSaveFilePicker`) only in Chrome / Edge and only on a secure page: HTTPS (the default when spacehound
+is exposed on the network) or `localhost` / `127.0.0.1` (e.g. through `ssh -L`). Elsewhere (Firefox, or `--tls off`
+over the network) the button falls back to a normal download, saved where the browser decides; enabling *Ask where to
+save each file* in the browser settings makes it ask for every download.
 
 ### Search syntax
 
@@ -81,12 +151,30 @@ Example: `backup ext:iso,ova >1G`.
 - Deletion is **permanent** (no trash, otherwise no space would be freed) and always asks for confirmation. A list of
   system folders (`/usr`, `/etc`, `/var/lib/dpkg`, your home, every `/home/*`, the indexed root, ...) cannot be deleted
   themselves: the protection covers exactly those folders, **not their contents** (a file inside `/etc` can be deleted).
-- The connection is **plain HTTP (no TLS)**: expose it only on trusted networks, such as a host-only or NAT network of a VM.
-  **Never expose it on VPN interfaces** (`tun*`, `tap*`, `wg*`, `ppp*`, `vpn*`): setup warns about it.
+- On the network the connection is **HTTPS with a self-signed certificate** (see [HTTPS](#https)); on `127.0.0.1` it
+  is plain HTTP, which never leaves the machine. The token is still required. Expose it only on trusted networks, such as
+  a host-only or NAT network of a VM. **Never expose it on VPN interfaces** (`tun*`, `tap*`, `wg*`, `ppp*`, `vpn*`): setup warns about it.
 - In root mode the service works on `~/.cache/spacehound` with **your user's** permissions only (never root's), and
   refuses to start if that folder is a symlink or is not owned by you.
 - The default bind is `127.0.0.1`. To reach it remotely prefer an ssh tunnel:
   `ssh -L 8765:127.0.0.1:8765 host`.
+
+## HTTPS
+
+With `--tls auto` (the default) spacehound serves **HTTPS** whenever it listens on a non-loopback address (`--iface`,
+a LAN IP, `0.0.0.0`) and plain HTTP on `127.0.0.1` / `::1`. `--tls on` / `--tls off` force it.
+
+- The certificate is self-signed and generated on first use: `~/.cache/spacehound/tls-cert.pem` and `tls-key.pem`
+  (0600). It covers every listen address, `127.0.0.1`, `localhost` and the host name, and is regenerated by itself when
+  the addresses change. Its SHA-256 fingerprint is printed with the link (`spacehound url`, setup, server banner).
+- The browser **warns once** about the self-signed certificate: check the fingerprint and accept the exception.
+- To remove the warning, trust the certificate: download it from the link at the bottom of the web UI
+  (**🔒 Download the HTTPS certificate**, `/spacehound.crt`), then on **Windows** double click it -> *Install
+  Certificate* -> *Current User* (or *Local Machine*) -> *Place all certificates in the following store* -> *Trusted Root
+  Certification Authorities* -> Finish, and restart the browser. Chrome and Edge use the Windows store; **Firefox** has
+  its own: *Settings -> Privacy & Security -> Certificates -> View Certificates -> Authorities -> Import*.
+- **Upgrading from 1.0**: an installed service exposed on the network switches to `https://` at its next restart (the
+  old `http://` link is redirected). Run `spacehound url` for the new link.
 
 ## Troubleshooting
 
@@ -94,6 +182,7 @@ Example: `backup ext:iso,ova >1G`.
 |---|---|
 | *connection refused* from another machine | service stopped, or listening only on 127.0.0.1 -> setup menu "Status" |
 | timeout from another machine | firewall (host or VM), or wrong IP |
+| the browser warns "not private" / "potential security risk" | expected with the self-signed certificate: compare the fingerprint and accept, or import the certificate (see [HTTPS](#https)) |
 | "N unreadable" warning | root permissions needed -> run `spacehound setup` and choose *root* |
 | the file manager does not open | `sudo apt install thunar`, or pass `--file-manager <cmd>`; the graphical session must be reachable |
 | the IP of eth1 changed (DHCP) | setup menu -> restart |
@@ -103,7 +192,7 @@ Example: `backup ext:iso,ova >1G`.
 
 | What | Where |
 |---|---|
-| Index, token, log | `~/.cache/spacehound/` (`index.db`, `index.db.new`, `token` 0600, `server.log`), or `$SPACEHOUND_DATA_DIR`; roughly 100-150 MB per million files |
+| Index, token, log, certificate | `~/.cache/spacehound/` (`index.db`, `index.db.new`, `token` 0600, `server.log`, `tls-cert.pem`, `tls-key.pem` 0600), or `$SPACEHOUND_DATA_DIR`; roughly 100-150 MB per million files |
 | Configuration | `~/.config/spacehound/install.conf` |
 | Service | `~/.config/systemd/user/spacehound.service` (root mode: `/etc/systemd/system/spacehound.service`) |
 | Root-mode binary | `/usr/local/lib/spacehound/spacehound` |
