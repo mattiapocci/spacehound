@@ -264,3 +264,27 @@ fn ui_drops_token_from_url() {
     assert!(rest.contains(".delete('t')"), "?t= not removed");
     assert!(rest.contains("history.replaceState("), "URL not rewritten");
 }
+
+/// "zip to…": save dialog when the browser has one, plain download otherwise,
+/// next to every zip link (rows, current folder, suggestions).
+#[test]
+fn ui_zip_to_with_fallback() {
+    assert!(HTML.contains("typeof window.showSaveFilePicker === 'function'"));
+    assert!(HTML.contains("'zipto_fallback_title'"));
+    assert!(HTML.contains(".pipeTo("));
+    assert!(HTML.contains("headers:{'X-Token':T}"));
+    let zips = HTML.matches("/dl/zip?path=").count();
+    let buttons = HTML.matches("${zipToBtn(").count();
+    assert_eq!(zips, 4, "zip links (3 views + zipTo itself)");
+    assert_eq!(buttons, 3);
+}
+
+/// ▶ cleanup actions and the certificate link are wired.
+#[test]
+fn ui_run_action_and_certificate_link() {
+    assert!(HTML.contains("'/api/suggest/run'"));
+    assert!(HTML.contains("data-act=\"run\""));
+    assert!(HTML.contains("$('#runout').textContent = r.output"));
+    assert!(HTML.contains("'/spacehound.crt?t='"));
+    assert!(HTML.contains("location.protocol==='https:'"));
+}

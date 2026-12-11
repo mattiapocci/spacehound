@@ -120,6 +120,12 @@ footer{padding:0 16px 24px;margin-top:-56px;font-size:12px}footer a{color:var(--
   "raw_title": "Download the original file",
   "delete_title": "Delete permanently",
   "zip": "⬇ zip",
+  "zipto": "⬇ zip to…",
+  "zipto_title": "Download the ZIP choosing where to save it",
+  "zipto_fallback_title": "This browser cannot ask where to save from here (it needs Chrome/Edge over HTTPS or localhost): the ZIP goes where the browser decides. Enable \"Ask where to save each file\" in the browser settings, or open spacehound over HTTPS (default on the network) or via localhost / an ssh tunnel.",
+  "zipto_progress": "⬇ {name}: {size} written…",
+  "zipto_done": "✅ {name}: {size} saved",
+  "zipto_error": "{name}: {msg}",
   "no_results": "No results",
   "col_name": "Name",
   "col_size": "On disk",
@@ -264,6 +270,12 @@ footer{padding:0 16px 24px;margin-top:-56px;font-size:12px}footer a{color:var(--
   "raw_title": "Scarica file originale",
   "delete_title": "Elimina definitivamente",
   "zip": "⬇ zip",
+  "zipto": "⬇ zip in…",
+  "zipto_title": "Scarica lo ZIP scegliendo dove salvarlo",
+  "zipto_fallback_title": "Da qui questo browser non può chiedere dove salvare (serve Chrome/Edge in HTTPS o su localhost): lo ZIP finisce dove decide il browser. Attiva \"Chiedi dove salvare ogni file\" nelle impostazioni del browser, oppure apri spacehound in HTTPS (predefinito in rete) o via localhost / tunnel ssh.",
+  "zipto_progress": "⬇ {name}: {size} scritti…",
+  "zipto_done": "✅ {name}: {size} salvati",
+  "zipto_error": "{name}: {msg}",
   "no_results": "Nessun risultato",
   "col_name": "Nome",
   "col_size": "Su disco",
@@ -489,6 +501,44 @@ function paintStatus(){
 }
 $('#rescan').onclick = async ()=>{ await api('/api/scan',{method:'POST'}); wasScanning = true; status(); };
 
+// ---------- zip to… (save dialog where the browser offers one: Chromium over HTTPS or localhost)
+const CAN_PICK = typeof window.showSaveFilePicker === 'function';
+function zipToBtn(id){
+  return `<button data-act="zipto" data-id="${id}" title="${esc(t(CAN_PICK ? 'zipto_title' : 'zipto_fallback_title'))}">${esc(t('zipto'))}</button>`;
+}
+async function zipTo(r){
+  const name = (r.path.replace(/\/+$/,'').split('/').pop() || 'root') + '.zip';
+  const url = '/dl/zip?path='+enc(r.path);
+  if(!CAN_PICK){
+    const a = document.createElement('a'); a.href = url+'&t='+enc(T); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); return;
+  }
+  let fh;
+  try{ fh = await window.showSaveFilePicker({suggestedName:name, types:[{description:'ZIP', accept:{'application/zip':['.zip']}}]}); }
+  catch(e){ if(e && e.name==='AbortError') return; toast('❌ '+t('zipto_error',{name, msg:e.message}), 15000); return; }
+  let w = null, n = 0, last = 0;
+  try{
+    const resp = await fetch(url, {headers:{'X-Token':T}});
+    if(!resp.ok){
+      let j = {}; try{ j = await resp.json(); }catch(_){ j = {error: resp.status===403 ? t('token_bad') : resp.status+' '+resp.statusText}; }
+      throw new Error(errText(j.code, j.error || resp.status));
+    }
+    w = await fh.createWritable();
+    toast(t('zipto_progress',{name, size:fmt(0)}), 600000);
+    const count = new TransformStream({transform(chunk, ctl){
+      n += chunk.byteLength;
+      const now = Date.now(); if(now-last > 300){ last = now; toast(t('zipto_progress',{name, size:fmt(n)}), 600000); }
+      ctl.enqueue(chunk);
+    }});
+    await resp.body.pipeThrough(count).pipeTo(w);  // closes the file when done
+    w = null;
+    toast(t('zipto_done',{name, size:fmt(n)}));
+  }catch(e){
+    if(w){ try{ await w.abort(); }catch(_){} }
+    toast('❌ '+t('zipto_error',{name, msg:e.message}), 15000);
+  }
+}
+
 // ---------- rows
 function rowHTML(r, opts={}){
   const id = reg(r);
@@ -509,6 +559,7 @@ function rowHTML(r, opts={}){
     <td class="acts">
       <button data-act="open" data-id="${id}" title="${esc(t('open_title'))}">📂</button>
       <a href="${zip}" download title="${esc(t('zip_title'))}">${esc(t('zip'))}</a>
+      ${zipToBtn(id)}
       ${r.kind===0?`<a href="${raw}" download title="${esc(t('raw_title'))}">⬇</a>`:''}
       <button class="del" data-act="del" data-id="${id}" title="${esc(t('delete_title'))}">🗑</button>
     </td></tr>`;
@@ -559,7 +610,7 @@ async function viewExplore(){
   const extra = d.more.count>0 ? `<tr><td></td><td class="muted" colspan="6">${esc(t('more_items',{n:nf(d.more.count), size:fmt(d.more.size)}))}</td></tr>`:'';
   m.innerHTML = `<div class="crumbs">${d.crumbs.length>1?`<button data-act="up" title="${esc(t('up_title'))}">⬆</button>&nbsp;`:''}${crumbs}</div>
     <div class="sum"><span>${esc(t('total'))} <b>${fmt(e.size)}</b></span><span><b>${nf(e.nfiles)}</b> ${esc(t('files_word',{count:e.nfiles}))}</span>${e.err?`<span class="warn">${esc(t('unreadable_items',{n:nf(e.err)}))}${ST&&ST.is_root?'':' (sudo)'}</span>`:''}
-    <span class="acts"><button data-act="open" data-id="${reg(e)}">${esc(t('open_fm'))}</button><a href="/dl/zip?path=${enc(e.path)}&t=${enc(T)}" download>${esc(t('zip_folder'))}</a><button data-act="topHere">${esc(t('top_here'))}</button></span></div>
+    <span class="acts"><button data-act="open" data-id="${reg(e)}">${esc(t('open_fm'))}</button><a href="/dl/zip?path=${enc(e.path)}&t=${enc(T)}" download>${esc(t('zip_folder'))}</a>${zipToBtn(reg(e))}<button data-act="topHere">${esc(t('top_here'))}</button></span></div>
     <div class="tm" id="tm"></div>${tableHTML(d.children,{parent:e.size, extra})}`;
   treemap($('#tm'), d.children, d.more);
 }
@@ -639,7 +690,7 @@ async function viewSuggest(){
   try{
     const r = await api('/api/suggest');
     m.innerHTML = `<p class="muted">${esc(t('sugg_intro'))}</p><table><thead><tr><th></th><th>${esc(t('col_path'))}</th><th style="text-align:right">${esc(t('col_size'))}</th><th>${esc(t('col_howto'))}</th><th>${esc(t('col_actions'))}</th></tr></thead><tbody>${
-      r.results.map(x=>{ const id=reg(x), hint=sugg(x,'hint'); return `<tr><td><input type="checkbox" data-sel="${id}" ${SEL.has(x.path)?'checked':''}></td><td class="name"><a class="d" data-act="nav" data-id="${id}">${esc(sugg(x,'label'))}</a><span class="p">${esc(x.path)}</span>${x.err?` <span class="warn">${esc(t('sugg_unreadable',{n:nf(x.err)}))}</span>`:''}</td><td class="n"><b>${x.size==null?`<span class="muted">${esc(t('na'))}</span>`:fmt(x.size)}</b></td><td>${hint?`<code>${esc(hint)}</code>`:''}${runBtn(x,id)}</td><td class="acts"><button data-act="open" data-id="${id}" title="${esc(t('open_title'))}">📂</button><a href="/dl/zip?path=${enc(x.path)}&t=${enc(T)}" download>${esc(t('zip'))}</a><button class="del" data-act="del" data-id="${id}" title="${esc(t('delete_title'))}">🗑</button></td></tr>`;}).join('')}</tbody></table>`;
+      r.results.map(x=>{ const id=reg(x), hint=sugg(x,'hint'); return `<tr><td><input type="checkbox" data-sel="${id}" ${SEL.has(x.path)?'checked':''}></td><td class="name"><a class="d" data-act="nav" data-id="${id}">${esc(sugg(x,'label'))}</a><span class="p">${esc(x.path)}</span>${x.err?` <span class="warn">${esc(t('sugg_unreadable',{n:nf(x.err)}))}</span>`:''}</td><td class="n"><b>${x.size==null?`<span class="muted">${esc(t('na'))}</span>`:fmt(x.size)}</b></td><td>${hint?`<code>${esc(hint)}</code>`:''}${runBtn(x,id)}</td><td class="acts"><button data-act="open" data-id="${id}" title="${esc(t('open_title'))}">📂</button><a href="/dl/zip?path=${enc(x.path)}&t=${enc(T)}" download>${esc(t('zip'))}</a>${zipToBtn(id)}<button class="del" data-act="del" data-id="${id}" title="${esc(t('delete_title'))}">🗑</button></td></tr>`;}).join('')}</tbody></table>`;
   }catch(e){ m.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 function render(){
@@ -689,6 +740,7 @@ document.addEventListener('click', async e=>{
   else if(act==='open' && r){ try{ const x = await api('/api/open',{method:'POST', body:JSON.stringify({path:r.path})}); toast(t('opened',{path:x.opened}), 2500);}catch(err){ toast('❌ '+err.message); } }
   else if(act==='del' && r) del([r]);
   else if(act==='run' && r) runAction(r);
+  else if(act==='zipto' && r) zipTo(r);
   else if(act==='topHere'){ viewTop.under = true; go('top'); }
   else if(act==='ext'){ viewSearch.state = {q:'ext:'+(el.dataset.ext||'""'), kind:'file', min:'', sort:'size', under:false}; go('search'); }
 });
