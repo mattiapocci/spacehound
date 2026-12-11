@@ -10,7 +10,7 @@ keywords = ["disk", "du", "treemap", "cleanup", "windirstat"]
 categories = ["command-line-utilities", "filesystem"]
 readme = "README.md"
 # docs/ only holds the README screenshot, which crates.io resolves through `repository`
-exclude = ["legacy/", "target/", "docs/", "tools/", "dist/", ".superpowers/", "__pycache__/", ".github/", ".claude/"]
+exclude = ["ROADMAP.md", "legacy/", "target/", "docs/", "tools/", "dist/", ".superpowers/", "__pycache__/", ".github/", ".claude/"]
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/spacehound-{ target }.tar.gz"
