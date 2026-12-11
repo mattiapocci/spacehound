@@ -1,6 +1,6 @@
 [package]
 name = "spacehound"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Find what's eating your disk: indexed web UI (treemap, instant search, cleanup) in a single binary"
@@ -49,3 +49,7 @@ zip = { version = "=7.3.0", default-features = false, features = ["deflate-flate
 http-body-util = "0.1"
 tempfile = "3.27.0"
 tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+# smaller release binaries (cargo install, cargo binstall archives)
+strip = true

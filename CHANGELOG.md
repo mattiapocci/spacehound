@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0
+
+- **▶ cleanup actions** in the Suggestions view: a fixed allowlist of commands that only clear caches rebuilt when
+  needed (`go clean -cache`, `go clean -modcache`, `pip cache purge`, `npm cache clean --force`, `gio trash --empty` as
+  your user; `apt-get clean`, `journalctl --vacuum-size=100M` as root when spacehound runs as root). New API
+  `POST /api/suggest/run`; `/api/suggest` items gain an `action` field.
+- **zip to…** next to every zip button: choose where to save the ZIP (browser *Save as* dialog where available, normal
+  download otherwise).
+- **Built-in HTTPS**: new `--tls auto|on|off` (default `auto`: HTTPS unless listening on loopback only) with a
+  self-signed certificate kept in the data directory (regenerated when the addresses change), its SHA-256 fingerprint
+  printed with the links, and served at `/spacehound.crt` for importing it. **An installed service exposed on the
+  network switches to `https://` at its next restart** (plain `http://` requests are redirected).
+- `--iface NAME` listens on **every** IPv4 address of the interface; the links, `spacehound url` and the setup's
+  interface picker show all of them (each interface once).
+- Release binaries are stripped.
+
 ## 1.0.0
 
 First release of spacehound: a Rust port of DiskWatch (the Python tool it replaces).
