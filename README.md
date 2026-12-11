@@ -175,10 +175,11 @@ a LAN IP, `0.0.0.0`) and plain HTTP on `127.0.0.1` / `::1`. `--tls on` / `--tls 
 - On first use spacehound creates a **local certificate authority** (`~/.cache/spacehound/tls-ca.pem`, key
   `tls-ca-key.pem` 0600, valid 20 years) and a server certificate signed by it (`tls-cert.pem`, `tls-key.pem` 0600).
   The server certificate covers every listen address (for `0.0.0.0`: every non-loopback IPv4), `127.0.0.1`,
-  `localhost` and the host name, and is re-issued silently when the addresses change or it nears expiry. The CA stays
+  `localhost` and `<hostname>.local` (plus the full host name if it has a domain), and is re-issued silently when the addresses change or it nears expiry. The CA stays
   the same, so you trust it **once**. The CA is **name-constrained** (critical `nameConstraints`): it can only
   certify private, loopback, link-local and CGNAT addresses (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16,
-  100.64/10, ::1, fc00::/7, fe80::/10), `localhost` and this machine's name, so even a leaked CA key cannot impersonate a
+  100.64/10, ::1, fc00::/7, fe80::/10), `localhost`, `<hostname>.local` and the host name only if it is a dotted name (a single label like `dev` could
+  be a public TLD), so even a leaked CA key cannot impersonate a
   public website. A public listen address is left out of the certificate, with a warning at startup: browsers reject
   HTTPS on it. The SHA-256 fingerprint printed with the link (`spacehound url`, setup, server
   banner) is the CA's.

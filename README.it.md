@@ -180,10 +180,11 @@ della LAN, `0.0.0.0`) e HTTP semplice su `127.0.0.1` / `::1`. `--tls on` / `--tl
 - Al primo uso spacehound crea una **autorità di certificazione locale** (`~/.cache/spacehound/tls-ca.pem`, chiave
   `tls-ca-key.pem` 0600, valida 20 anni) e un certificato del server firmato da essa (`tls-cert.pem`, `tls-key.pem`
   0600). Il certificato del server copre ogni indirizzo di ascolto (per `0.0.0.0`: ogni IPv4 non di loopback),
-  `127.0.0.1`, `localhost` e il nome host, e viene riemesso in silenzio quando gli indirizzi cambiano o si avvicina la
+  `127.0.0.1`, `localhost` e `<nomehost>.local` (più il nome host completo se ha un dominio), e viene riemesso in silenzio quando gli indirizzi cambiano o si avvicina la
   scadenza. La CA resta la stessa, quindi la rendi attendibile **una volta sola**. La CA ha **vincoli sui nomi**
   (`nameConstraints` critico): può certificare solo indirizzi privati, di loopback, link-local e CGNAT (10/8, 172.16/12,
-  192.168/16, 127/8, 169.254/16, 100.64/10, ::1, fc00::/7, fe80::/10), `localhost` e il nome di questa macchina, quindi
+  192.168/16, 127/8, 169.254/16, 100.64/10, ::1, fc00::/7, fe80::/10), `localhost`, `<nomehost>.local` e il nome host solo se contiene un punto (un nome singolo come `dev` potrebbe
+  essere un dominio pubblico), quindi
   nemmeno una chiave della CA trafugata può impersonare un sito pubblico. Un indirizzo di ascolto pubblico resta fuori dal
   certificato, con un avviso all'avvio: i browser rifiutano HTTPS su di esso. L'impronta SHA-256 stampata con il link
   (`spacehound url`, setup, avvio del server) è quella della CA.

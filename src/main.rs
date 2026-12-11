@@ -434,13 +434,13 @@ fn serve(a: ServeArgs) -> Result<()> {
             let _ = stop.wait_for(|s| *s).await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         };
-        tokio::select! {
+        let r = tokio::select! {
             r = drain => r,
-            () = deadline => {
-                state.cleanup.kill_running();
-                Ok(())
-            }
-        }
+            () = deadline => Ok(()),
+        };
+        // whichever way the servers ended, no cleanup command outlives them
+        state.cleanup.kill_running();
+        r
     });
     // Blocking work still running (a zip being written) must not hold the exit.
     rt.shutdown_timeout(Duration::from_secs(2));

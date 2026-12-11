@@ -79,7 +79,7 @@ fn valid_dns(s: &str) -> bool {
 
 /// SANs for the bound addresses: each bound IP (an unspecified address
 /// stands for every non-loopback IPv4 in `machine_ips`: no IPv6 temporary
-/// addresses), 127.0.0.1, `localhost` and the hostname.
+/// addresses), 127.0.0.1, `localhost` and the hostname (see [`host_names`]).
 pub fn sans_for(bound: &[IpAddr], machine_ips: &[IpAddr], hostname: Option<&str>) -> Sans {
     let mut ips: Vec<IpAddr> = Vec::new();
     let mut add = |ip: IpAddr| {
@@ -99,12 +99,7 @@ pub fn sans_for(bound: &[IpAddr], machine_ips: &[IpAddr], hostname: Option<&str>
         }
     }
     add(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    let mut dns = vec!["localhost".to_string()];
-    if let Some(h) = hostname.map(str::to_ascii_lowercase) {
-        if valid_dns(&h) && !dns.contains(&h) {
-            dns.push(h);
-        }
-    }
+    let dns = permitted_dns(hostname);
     Sans { ips, dns }
 }
 
@@ -160,17 +155,31 @@ pub fn permitted_ip(ip: IpAddr) -> bool {
 }
 
 /// The CA's permitted DNS names: `localhost`, the hostname and `<hostname>.local`.
-fn permitted_dns(hostname: Option<&str>) -> Vec<String> {
-    let mut v = vec!["localhost".to_string()];
+/// The hostname as DNS names: itself only when it is a dotted name (a dNSName
+/// constraint covers every subdomain, and a single label such as `dev` or
+/// `app` can be a public TLD), and `<first label>.local`.
+fn host_names(hostname: Option<&str>) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
     if let Some(h) = hostname
         .map(str::to_ascii_lowercase)
-        .filter(|h| valid_dns(h))
+        .filter(|h| valid_dns(h) && h != "localhost")
     {
-        if h != "localhost" {
-            v.push(format!("{h}.local"));
-            v.insert(1, h);
+        let short = h.split('.').next().unwrap_or(&h).to_string();
+        if h.contains('.') {
+            v.push(h.clone());
+        }
+        let local = format!("{short}.local");
+        if !v.contains(&local) {
+            v.push(local);
         }
     }
+    v
+}
+
+/// The CA's permitted DNS names: `localhost` and [`host_names`].
+fn permitted_dns(hostname: Option<&str>) -> Vec<String> {
+    let mut v = vec!["localhost".to_string()];
+    v.extend(host_names(hostname));
     v
 }
 
@@ -426,11 +435,45 @@ fn write_nofollow(path: &Path, data: &str, mode: u32) -> io::Result<()> {
     f.write_all(data.as_bytes())
 }
 
+/// Certificate first, then key: a crash in between leaves a pair whose key
+/// does not match, which the next start detects and replaces.
 fn write_pair(dir: &Path, cert: (&str, &str), key: (&str, &str)) -> Result<()> {
     let (kp, cp) = (dir.join(key.0), dir.join(cert.0));
-    write_nofollow(&kp, key.1, 0o600).with_context(|| kp.display().to_string())?;
     write_nofollow(&cp, cert.1, 0o644).with_context(|| cp.display().to_string())?;
+    write_nofollow(&kp, key.1, 0o600).with_context(|| kp.display().to_string())?;
     Ok(())
+}
+
+/// Contents of a DER SEQUENCE (without its tag and length).
+fn der_contents(der: &[u8]) -> Option<&[u8]> {
+    let (&tag, rest) = der.split_first()?;
+    let (&len0, rest) = rest.split_first()?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (len, rest) = if len0 < 0x80 {
+        (usize::from(len0), rest)
+    } else {
+        let n = usize::from(len0 & 0x7f);
+        if n == 0 || n > 4 || rest.len() < n {
+            return None;
+        }
+        let len = rest[..n]
+            .iter()
+            .fold(0usize, |a, b| (a << 8) | usize::from(*b));
+        (len, &rest[n..])
+    };
+    (rest.len() == len).then_some(rest)
+}
+
+/// True when `key` is the private key of the certificate `cert_der` (same SPKI).
+fn key_matches(cert_der: &[u8], key: &rcgen::KeyPair) -> bool {
+    let cert = CertificateDer::from(cert_der);
+    let Ok(anchor) = webpki::anchor_from_trusted_cert(&cert) else {
+        return false;
+    };
+    let spki = key.public_key_der();
+    der_contents(&spki).is_some_and(|c| c == anchor.subject_public_key_info.as_ref())
 }
 
 /// A usable CA pair: the certificate parses as a CA and the key loads.
@@ -439,12 +482,18 @@ fn usable_ca(ca: &str, key: &str) -> Option<Vec<u8>> {
     if !matches!(params.is_ca, rcgen::IsCa::Ca(_)) {
         return None;
     }
-    // a 1.1-dev CA without nameConstraints is replaced (once)
-    if !ca_is_constrained(ca) {
+    // a 1.1-dev CA without nameConstraints, or one permitting a bare
+    // single-label name, is replaced (once)
+    if !ca_is_constrained(ca)
+        || ca_dns_names(ca)
+            .iter()
+            .any(|d| d != "localhost" && !d.contains('.'))
+    {
         return None;
     }
-    rcgen::KeyPair::from_pem(key).ok()?;
-    pem_to_der(ca.as_bytes())
+    let key = rcgen::KeyPair::from_pem(key).ok()?;
+    let der = pem_to_der(ca.as_bytes())?;
+    key_matches(&der, &key).then_some(der)
 }
 
 /// The CA and server certificate in the data directory, made or re-issued as
@@ -644,7 +693,10 @@ mod tests {
             s.ips,
             [ip("192.168.1.5"), ip("192.168.1.6"), ip("127.0.0.1")]
         );
-        assert_eq!(s.dns, ["localhost", "kali"]);
+        // a single-label hostname is only used as <name>.local
+        assert_eq!(s.dns, ["localhost", "kali.local"]);
+        let s = sans_for(&[ip("192.168.1.5")], &[], Some("Kali.LAN"));
+        assert_eq!(s.dns, ["localhost", "kali.lan", "kali.local"]);
         // wildcard: non-loopback IPv4 only (no IPv6, no temporary addresses)
         let machine = [
             ip("127.0.0.1"),
@@ -855,10 +907,33 @@ mod tests {
                 v6("fc00::", 7),
                 v6("fe80::", 10),
                 DnsName("localhost".into()),
-                DnsName("kali".into()),
                 DnsName("kali.local".into()),
             ]
         );
+        // an FQDN hostname is permitted as such; a bare single label never is
+        // (it could be a public TLD: "dev" would cover every *.dev site)
+        let (fq, _) = generate_ca(Some("kali.lan")).unwrap();
+        let nc = rcgen::CertificateParams::from_ca_cert_pem(&fq)
+            .unwrap()
+            .name_constraints
+            .unwrap();
+        let dns: Vec<_> = nc.permitted_subtrees[9..].to_vec();
+        assert_eq!(
+            dns,
+            [
+                DnsName("localhost".into()),
+                DnsName("kali.lan".into()),
+                DnsName("kali.local".into()),
+            ]
+        );
+        for h in ["dev", "app"] {
+            let (c, _) = generate_ca(Some(h)).unwrap();
+            let nc = rcgen::CertificateParams::from_ca_cert_pem(&c)
+                .unwrap()
+                .name_constraints
+                .unwrap();
+            assert!(!nc.permitted_subtrees.contains(&DnsName(h.into())), "{h}");
+        }
         assert!(nc.excluded_subtrees.is_empty());
         // id-ce-nameConstraints (2.5.29.30) followed by critical = TRUE
         let der = pem_to_der(ca.as_bytes()).unwrap();
@@ -873,7 +948,7 @@ mod tests {
         let ca_der = pem_to_der(ca.as_bytes()).unwrap();
         let ok = sans_for(&[ip("192.168.1.5")], &[], Some("kali"));
         let der = pem_to_der(issue_leaf(&ok, &ca, &ca_key).unwrap().0.as_bytes()).unwrap();
-        for name in ["192.168.1.5", "127.0.0.1", "localhost", "kali"] {
+        for name in ["192.168.1.5", "127.0.0.1", "localhost", "kali.local"] {
             verify_with_rustls(&der, &ca_der, name).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         assert!(signed_by_ca(&der, &ca_der));
@@ -927,5 +1002,50 @@ mod tests {
         // once: the new CA is kept
         let (l2, _) = load_or_create(&p, &s, None).unwrap();
         assert_eq!(l2.ca_der, l.ca_der);
+    }
+
+    #[test]
+    fn mismatched_ca_pair_is_regenerated() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        std::fs::create_dir_all(&p.data_dir).unwrap();
+        let (ca1, _) = generate_ca(None).unwrap();
+        let (ca2, key2) = generate_ca(None).unwrap();
+        assert!(usable_ca(&ca2, &key2).is_some());
+        assert!(usable_ca(&ca1, &key2).is_none());
+        std::fs::write(p.data_dir.join(CA_FILE), &ca1).unwrap();
+        std::fs::write(p.data_dir.join(CA_KEY_FILE), &key2).unwrap();
+        let s = sans_for(&[ip("127.0.0.1")], &[], None);
+        let (l, _) = load_or_create(&p, &s, None).unwrap();
+        assert!(l.ca_pem != ca1 && l.ca_pem != ca2);
+        assert!(signed_by_ca(&l.leaf_der, &l.ca_der));
+        verify_with_rustls(&l.leaf_der, &l.ca_der, "127.0.0.1").unwrap();
+        // once
+        let (l2, new) = load_or_create(&p, &s, None).unwrap();
+        assert!(!new);
+        assert_eq!(l2.ca_der, l.ca_der);
+    }
+
+    #[test]
+    fn single_label_hostname_ca_is_replaced() {
+        // a round-2 CA permitting a bare single-label name
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        std::fs::create_dir_all(&p.data_dir).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut old = rcgen::CertificateParams::default();
+        old.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        old.name_constraints = Some(rcgen::NameConstraints {
+            permitted_subtrees: vec![rcgen::GeneralSubtree::DnsName("dev".into())],
+            excluded_subtrees: vec![],
+        });
+        let old_pem = old.self_signed(&key).unwrap().pem();
+        std::fs::write(p.data_dir.join(CA_FILE), &old_pem).unwrap();
+        std::fs::write(p.data_dir.join(CA_KEY_FILE), key.serialize_pem()).unwrap();
+        assert!(usable_ca(&old_pem, &key.serialize_pem()).is_none());
+        let s = sans_for(&[ip("127.0.0.1")], &[], Some("dev"));
+        let (l, _) = load_or_create(&p, &s, Some("dev")).unwrap();
+        assert_ne!(l.ca_pem, old_pem);
+        assert!(!ca_dns_names(&l.ca_pem).contains(&"dev".to_string()));
     }
 }
